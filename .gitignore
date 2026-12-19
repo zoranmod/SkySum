@@ -1,0 +1,21 @@
+/target/
+/frames/
+*.raw
+*.bgra
+*.exe
+*.pdb
+*.zip
+*.sha256
+Thumbs.db
+.DS_Store
+__pycache__/
+
+# Local design drafts, working notes and additional comparison captures
+/ideas/
+/design/*.json
+/*-NOTES.md
+/Skysum-Glass.png
+/Skysum-Hover.png
+/Skysum-Light.png
+/Skysum-Pill.png
+/Skysum-Settings.png

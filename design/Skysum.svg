@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs><linearGradient id="sum" gradientUnits="userSpaceOnUse" x1="11" y1="57" x2="51" y2="7">
+    <stop offset="0" stop-color="#2f6dff"/>
+    <stop offset="0.55" stop-color="#1fa8f5"/>
+    <stop offset="1" stop-color="#12c8c0"/>
+  </linearGradient></defs>
+  <path fill="url(#sum)" d="M 14.4 6.5 L 52.55 6.5 Q 55.5 6.5 54.5 9.25 L 53.1 13.1 Q 52.45 15 50.2 15 L 23.7 15 L 36.8 29 Q 39.6 32 36.8 35 L 23.7 49 L 50.2 49 Q 52.45 49 53.1 50.9 L 54.5 54.75 Q 55.5 57.5 52.55 57.5 L 14.4 57.5 Q 10 57.5 10 53.4 Q 10 51.4 11.9 49.4 L 27.9 32 L 11.9 14.6 Q 10 12.6 10 10.6 Q 10 6.5 14.4 6.5 Z"/>
+</svg>

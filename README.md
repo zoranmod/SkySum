@@ -1,0 +1,67 @@
+# Skysum
+
+A small Windows tray calculator written in Rust. Type a calculation, float the answer on your desktop, and start another one. Click a floating number to bring it back into a calculation.
+
+[Download for Windows x64](https://github.com/zoranmod/SkySum/releases/latest/download/Skysum-windows-x64.zip) · [Releases and checksums](https://github.com/zoranmod/SkySum/releases) · [Watch the short demo](Skysum-motion.mp4)
+
+![Skysum with one calculator and two floating results. Hovering over a number reveals Copy and Close.](Skysum.png)
+
+## Get started
+
+1. Extract **Skysum.exe** to a folder you want to keep. The Windows x64 build is portable and unsigned.
+2. Run it and look for **∑** by the clock. Click to show or hide the main calculator. Right-click for the menu. If Windows puts the icon in the overflow, drag it next to the clock.
+3. Type **840 + 375,5** and press **Ctrl+P**. A small floating result appears. Try **24 × 68**, then press **Ctrl+P** again.
+4. To add the two results, click the first number, press **+**, click the second number and press **Enter**. The result is **2.847,5**.
+
+Drag a result by its number. Hover to reveal Copy and the red Close button. Use **Ctrl+N**, Shift-click ∑ or run the executable again for another calculator. A hidden main window reopens first. Drag a calculator by its title.
+
+## Keyboard and history
+
+| Action | Shortcut |
+| --- | --- |
+| Confirm the calculation | Enter or = |
+| Copy the result | Ctrl+C or click the amount |
+| Copy the calculation | Ctrl+Shift+C |
+| Paste a number or calculation | Ctrl+V |
+| Undo or redo | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
+| Remove the last character | Backspace |
+| Clear the line | Delete or C |
+| Review a long calculation | Left, Right, Home, End or the mouse wheel |
+| Float a result | Ctrl+P |
+| Open another calculator | Ctrl+N |
+| Show shortcuts | F1 |
+| Move between controls | Tab or Shift+Tab |
+| Use the selected control | Space or Enter |
+| Go back or close the panel | Esc |
+
+Each calculator keeps six distinct confirmed calculations in its clock menu and up to 32 undo steps. Closing the main window hides it. Closing an extra calculator discards its history. Floating results stay until you close them or quit Skysum.
+
+### Numbers
+
+- Use a comma or period for the decimal point. Results display a decimal comma and periods between thousands. Copied numbers omit the thousands separators.
+- Paste expressions such as **1.234,50 × 2**, **1,234.50 / 2** or **1 234,50 + 10%**. A single comma or period always means a decimal separator. Pasting after an operator treats a compound expression as one operand. Invalid pastes leave your calculation intact.
+- Multiplication and division take precedence. Use parentheses to group terms. Enter closes any open groups. With addition or subtraction, the percentage applies to the subtotal. **200 + 10%** gives **220**, and **200 × 10%** gives **20**.
+- Enter up to 15 integer digits and nine decimal places per number. Skysum uses checked fixed-point arithmetic with nine extra decimal places during calculation. Results round to nine places. The input limit is 128 characters after normalization and 16 nested groups.
+
+## Appearance and local data
+
+Choose System, Light, Dark or OLED. Move **Transparency** to adjust all calculators and floating results together. Set it to zero for a solid background. Monochrome keeps the red Close button on results. Skysum follows the Windows animation preference.
+
+[See the themes](Skysum-Themes.png) · [History and shortcuts](Skysum-Keys.png)
+
+Calculations stay in memory. Skysum accesses the clipboard on explicit copy or paste. When glass is enabled, the app samples the area under a window on opening, after a move or after a display change, keeps a small blurred version in memory and uses live transparency between samples. It never streams or saves desktop captures. The app has no telemetry, network service or automatic updater.
+
+Preferences are stored under **HKCU\Software\Skysum**. The optional **Start with Windows** switch creates a per-user Run entry that launches the executable with **--tray**. Turn it off before moving or deleting the executable. To exit completely, right-click ∑ and choose **Quit Skysum**.
+
+## Build
+
+Use stable Rust with the x86-64 MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK. The application icon and both tray icons are included.
+
+```powershell
+cargo test --release --locked --all-features
+cargo clippy --release --locked --all-targets --all-features -- -D warnings
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo build --release --locked
+```
+
+The release build links the C runtime statically. The executable is **target\release\Skysum.exe**. With other instances closed, **--smoke** tests the tray, two calculators and two floating results, then exits. The optional **film** feature adds **--stills** and **--film** for synthetic rendering tests. Run those in an empty folder. To regenerate the icon resources, run **python design/make_icons.py** with Pillow installed.

@@ -1,0 +1,1534 @@
+use super::*;
+#[derive(Clone, Copy)]
+struct Palette {
+    bg: u32,
+    surface: u32,
+    text: u32,
+    muted: u32,
+    hint: u32,
+}
+const DARK: Palette = Palette {
+    bg: 0x181818,
+    surface: 0x333333,
+    text: 0xfafafa,
+    muted: 0xc9c9c9,
+    hint: 0xa9a9a9,
+};
+const LIGHT: Palette = Palette {
+    bg: 0xf0f0f0,
+    surface: 0xffffff,
+    text: 0x181818,
+    muted: 0x464646,
+    hint: 0x606060,
+};
+pub const KEYS: [&str; 20] = [
+    "AC", "±", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "0", ",", "⌫",
+    "=",
+];
+const HELP: [(&str, &str); 10] = [
+    ("Paste calculation", "Ctrl+V"),
+    ("Copy result", "Ctrl+C"),
+    ("Copy calculation", "Ctrl+Shift+C"),
+    ("Undo", "Ctrl+Z"),
+    ("Redo", "Ctrl+Y"),
+    ("Float result", "Ctrl+P"),
+    ("New calculator", "Ctrl+N"),
+    ("Scroll calculation", "←   →"),
+    ("Clear", "Delete"),
+    ("Back", "Esc"),
+];
+const THEMES: [&str; 4] = ["System", "Light", "Dark", "OLED"];
+// Cache one face for the repeated key labels; never hold a GDI handle while idle.
+struct Canvas(HDC, std::cell::Cell<(i32, HFONT)>);
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        let (_, font) = self.1.get();
+        if !font.is_null() {
+            unsafe {
+                DeleteObject(font);
+            }
+        }
+    }
+}
+impl Canvas {
+    unsafe fn label(
+        &self,
+        s: &str,
+        (x, y, w): (i32, i32, i32),
+        size: i32,
+        bold: bool,
+        col: u32,
+        align: u32,
+    ) {
+        if s.is_empty() {
+            return;
+        }
+        let key = if bold { -size } else { size };
+        let (prev, mut f) = self.1.get();
+        if key != prev || f.is_null() {
+            if !f.is_null() {
+                DeleteObject(f);
+            }
+            f = CreateFontW(
+                -size * 2,
+                0,
+                0,
+                0,
+                if bold { 600 } else { 400 },
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                4,
+                0,
+                windows_sys::w!("Segoe UI Variable Text"),
+            );
+            self.1.set((key, f));
+            if f.is_null() {
+                return;
+            }
+        }
+        let old = SelectObject(self.0, f);
+        SetTextColor(self.0, col);
+        let mut rc = RECT {
+            left: x * 2,
+            top: y * 2 - 60,
+            right: (x + w) * 2,
+            bottom: y * 2 + 60,
+        };
+        let mut v = wide(s);
+        DrawTextW(
+            self.0,
+            v.as_mut_ptr(),
+            -1,
+            &mut rc,
+            DT_NOPREFIX | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | align,
+        );
+        SelectObject(self.0, old);
+    }
+}
+
+use motion::Box4;
+pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
+    let b = match id {
+        _ if pill => [0; 4],
+        1 => [151, 12, 34, 34],
+        8 => [191, 12, 34, 34],
+        30 | SHORTCUTS => [231, 12, 34, 34],
+        3 => [271, 12, 34, 34],
+        31 => [16, 89, 288, 54],
+        10..=29 => [16 + (id - 10) % 4 * 74, 160 + (id - 10) / 4 * 60, 66, 52],
+        40..=45 if page == 1 => [16, 104 + (id - 40) * 60, 288, 54],
+        2 => [112, 12, 32, 34],
+        40..=43 => [22 + (id - 40) * 69, 108, 68, 32],
+        SLIDER => [22, 187, 276, 32],
+        45 => [18, 228, 284, 43],
+        48 => [18, 291, 284, 48],
+        49 => [116, 426, 78, 36],
+        46 => [210, 426, 88, 36],
+        54 => [10, 171, 300, 34],
+        51..=53 => [8, 52 + 34 * (id - 51), W - 16, 34],
+        _ => [0; 4],
+    };
+    b.map(|v| v as f32)
+}
+pub fn controls(a: &Panel) -> &'static [i32] {
+    if a.pair.is_some() {
+        return &[31, 9, 3];
+    }
+    match a.page {
+        0 => &[
+            2, 1, 8, 30, 3, 31, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+            27, 28, 29,
+        ],
+        1 => &[3, 40, 41, 42, 43, 44, 45][..=a.history.len().min(6)],
+        2 => &[40, 41, 42, 43, SLIDER, 45, 48, SHORTCUTS, 49, 46, 3],
+        4 => &[3],
+        _ => &[51, 52, 53, 54, 3],
+    }
+}
+pub fn hit(a: &Panel, x: i32, y: i32) -> i32 {
+    let pill = a.pair.is_some();
+    if pill {
+        let f = a.motion.frame(now());
+        let [left, _, width, _] = pill_rect(a, f, [0, 0, PW, PH]);
+        if f.unfold > 0.90 {
+            if x < left + 30 {
+                return 31;
+            }
+            if x >= left + width - 30 {
+                return 3;
+            }
+        }
+        return 9;
+    }
+    for &id in controls(a) {
+        let [l, t, w, h] = bounds(id, a.page, pill).map(|v| v as i32);
+        let pad = if matches!(id, 1 | 3 | 8 | 30) { 2 } else { 0 };
+        if (l - pad..l + w + pad).contains(&x) && (t - pad..t + h + pad).contains(&y) {
+            return id;
+        }
+    }
+    if y < 50 {
+        0
+    } else {
+        -1
+    }
+}
+fn rgb(c: u32) -> u32 {
+    (c & 255) << 16 | c & 0xff00 | (c >> 16) & 255
+}
+fn mix(a: u32, b: u32, v: u32) -> u32 {
+    let m = 0xff00ff;
+    let n = 0x00ff00;
+    ((((a & m) * (256 - v) + (b & m) * v) >> 8) & m)
+        | ((((a & n) * (256 - v) + (b & n) * v) >> 8) & n)
+}
+struct Raster<'a> {
+    dirty: Rows,
+    buf: &'a mut [u32],
+    w: usize,
+}
+impl Raster<'_> {
+    fn background(
+        &mut self,
+        g: &glass::Glass,
+        t: Palette,
+        light: bool,
+        oled: bool,
+        strength: u32,
+        neutral: bool,
+    ) {
+        let h = self.buf.len() / self.w;
+        if g.data.is_empty() || strength == 0 {
+            if self.dirty == Rows::ALL {
+                self.buf.fill(rgb(t.surface));
+            } else {
+                for (a, b) in self.dirty.spans() {
+                    self.buf[a * 2 * self.w..b * 2 * self.w].fill(rgb(t.surface));
+                }
+            }
+            return;
+        }
+        // Choose one adaptive tint from the average of the blurred area.
+        let mut avg = [0u64; 3];
+        for p in &g.data {
+            for i in 0..3 {
+                avg[i] += p[i] as u64
+            }
+        }
+        let [b, g0, r] = avg.map(|c| (c / g.data.len() as u64) as u32);
+        let lum = (r + 2 * g0 + b) / 4;
+        let avg = (r << 16) | (g0 << 8) | b;
+        let lum = if light { 255 - lum } else { lum };
+        let base = 132;
+        let normal = if oled {
+            238 + 10 * lum / 255
+        } else {
+            base + (215 - base) * lum / 255
+        };
+        let scale = strength.min(100);
+        let alpha = if scale <= 50 {
+            256 - (256 - normal) * scale / 50
+        } else {
+            normal - (scale - 50) * (if oled { 34 } else { 67 }) / 50
+        };
+        let calm = (0.24 * 255. * (1. - (scale.saturating_sub(50) as f32) / 65.)) as u32;
+        let mut lut = Vec::with_capacity(g.data.len());
+        for &[b, g, r] in &g.data {
+            let color = mix(u32::from_le_bytes([b, g, r, 0]), avg, calm);
+            let grey = (((color & 255) + 2 * ((color >> 8) & 255) + (color >> 16)) / 4) * 0x10101;
+            let px = if neutral { grey } else { mix(color, grey, 103) };
+            let tinted = mix(px, rgb(t.bg), alpha);
+            let l = ((tinted & 255) + 2 * ((tinted >> 8) & 255) + (tinted >> 16)) / 4;
+            let safe = if !light && l > 100 {
+                mix(0, tinted, 25600 / l)
+            } else if light && l < 174 {
+                mix(0xffffff, tinted, 20736 / (255 - l))
+            } else {
+                tinted
+            };
+            lut.push(safe);
+        }
+        // Filter each source row horizontally once. Neighbouring output rows
+        // then reuse the same two scanlines for vertical interpolation.
+        let spans: Vec<_> = (0..self.w)
+            .map(|x| {
+                let u = x * (g.w - 1) * 256 / self.w;
+                (u >> 8, (u & 255) as u32)
+            })
+            .collect();
+        let mut top = vec![0; self.w];
+        let mut bottom = vec![0; self.w];
+        let expand = |at: usize, row: &mut [u32]| {
+            let src = &lut[at * g.w..(at + 1) * g.w];
+            for (dst, &(x, a)) in row.iter_mut().zip(&spans) {
+                *dst = mix(src[x], src[(x + 1).min(g.w - 1)], a);
+            }
+        };
+        let mut previous = None;
+        for (y, row) in self.buf.chunks_exact_mut(self.w).enumerate() {
+            if !self.dirty.scanline(y) {
+                continue;
+            }
+            let v = y * (g.h - 1) * 256 / h;
+            let i = v >> 8;
+            if previous != Some(i) {
+                if previous.map(|n| n + 1) == Some(i) {
+                    std::mem::swap(&mut top, &mut bottom);
+                } else {
+                    expand(i, &mut top);
+                }
+                expand((i + 1).min(g.h - 1), &mut bottom);
+                previous = Some(i);
+            }
+            let a = (v & 255) as u32;
+            for ((dst, &hi), &lo) in row.iter_mut().zip(&top).zip(&bottom) {
+                *dst = mix(hi, lo, a);
+            }
+        }
+    }
+    fn card(
+        &mut self,
+        b: Box4,
+        r: f32,
+        (fill, opacity): (u32, u32),
+        (edge, stroke): (u32, u32),
+        glow: f32,
+        gradient: bool,
+    ) {
+        let [x, y, w, h] = b;
+        let cx = x + w / 2.;
+        let cy = y + h / 2.;
+        let pad = if glow > 0. { 6. } else { 1. };
+        let height = (self.buf.len() / self.w) as i32;
+        for j in (((y - pad) * 2.) as i32).max(0)..(((y + h + pad) * 2.) as i32).min(height) {
+            let dy = ((j as f32 * 0.5 + 0.25 - cy).abs() - h / 2. + r).max(0.);
+            let base = rgb(fill);
+            let top = 1. - ((j as f32 * 0.5 - y) / h).clamp(0., 1.);
+            let shine = if gradient {
+                (top.powi(2) * if opacity == 256 { 26. } else { 9. }) as u32
+            } else {
+                0
+            };
+            let rim = if gradient {
+                (top.powi(4) * 44.) as u32
+            } else {
+                0
+            };
+            let start = (((x - pad) * 2.) as i32).max(0);
+            let end = (((x + w + pad) * 2.) as i32).min(self.w as i32);
+            if start >= end {
+                continue;
+            }
+            let sy = (j as f32 * 0.5 + 0.25 - cy).abs() - h / 2. + r;
+            // For the solid strip, coverage is exactly 1 and stroke is 0.
+            // Only compute the signed distance near a corner, rim or halo.
+            let (lo, hi) = if sy - r <= -1. && r >= 1. {
+                let l = (((x + r) * 2.).ceil() as i32).clamp(start, end);
+                let u = (((x + w - r) * 2.).floor() as i32).clamp(l, end);
+                (l, u)
+            } else {
+                (start, start)
+            };
+            let row = &mut self.buf[j as usize * self.w..(j as usize + 1) * self.w];
+            let middle = &mut row[lo as usize..hi as usize];
+            if opacity == 256 {
+                middle.fill(base);
+            } else if opacity != 0 {
+                for p in &mut *middle {
+                    *p = mix(*p, base, opacity);
+                }
+            }
+            if shine != 0 {
+                for p in &mut *middle {
+                    *p = mix(*p, 0xffffff, shine);
+                }
+            }
+            for i in (start..lo).chain(hi..end) {
+                let sx = (i as f32 * 0.5 + 0.25 - cx).abs() - w / 2. + r;
+                let d = if sx <= 0. || sy <= 0. {
+                    sx.max(sy) - r
+                } else {
+                    (sx * sx + dy * dy).sqrt() - r
+                };
+                let p = &mut row[i as usize];
+                if d < 0.25 {
+                    let k = (0.5 - d * 2.).clamp(0., 1.);
+                    let edge_k = k - (0.5 - (d + 0.65) * 2.).clamp(0., 1.);
+                    *p = mix(*p, base, (opacity as f32 * k).round() as u32);
+                    if shine > 0 {
+                        *p = mix(*p, 0xffffff, (shine as f32 * k) as u32)
+                    }
+                    if edge_k > 0. {
+                        *p = mix(*p, rgb(edge), (stroke as f32 * edge_k) as u32);
+                        if rim > 0 {
+                            *p = mix(*p, 0xffffff, (rim as f32 * edge_k) as u32)
+                        }
+                    }
+                } else if glow > 0. {
+                    let a = if d < 1.5 {
+                        37.
+                    } else if d < 3. {
+                        17.
+                    } else if d < 4. {
+                        6.
+                    } else {
+                        0.
+                    };
+                    *p = mix(*p, rgb(edge), (a * glow) as u32)
+                }
+            }
+        }
+    }
+    // Distance to the closest point of the glyph, in logical units. One coverage
+    // evaluation per pixel avoids seams around joins and keeps the clock circular.
+    fn glyph(
+        &mut self,
+        x: f32,
+        y: f32,
+        sz: f32,
+        stroke: f32,
+        col: u32,
+        field: impl Fn(f32, f32) -> f32,
+    ) {
+        let radius = (14. * sz).ceil() as i32;
+        let height = (self.buf.len() / self.w) as i32;
+        for j in ((y as i32 - radius) * 2).max(0)..((y as i32 + radius) * 2).min(height) {
+            for i in ((x as i32 - radius) * 2).max(0)..((x as i32 + radius) * 2).min(self.w as i32)
+            {
+                let d = field(
+                    (i as f32 * 0.5 + 0.25 - x) / sz,
+                    (j as f32 * 0.5 + 0.25 - y) / sz,
+                ) * sz;
+                let coverage = ((stroke * 0.5 - d) * 2. + 0.5).clamp(0., 1.);
+                if coverage > 0. {
+                    let p = &mut self.buf[j as usize * self.w + i as usize];
+                    *p = mix(*p, col, (coverage * 256.) as u32)
+                }
+            }
+        }
+    }
+    fn icon(&mut self, id: i32, x: f32, y: f32, sz: f32, ink: u32) {
+        self.symbol(id, x, y, sz, ink, 0.)
+    }
+    fn symbol(&mut self, id: i32, x: f32, y: f32, sz: f32, ink: u32, anim: f32) {
+        let width = if matches!(id, 13 | 17 | 21 | 25 | 29) {
+            1.9
+        } else {
+            1.6
+        };
+        let rotation = match id {
+            53 => 0.40,
+            1 => -0.22,
+            30 | 52 => 0.085,
+            _ => 0.,
+        } * anim;
+        let (sn, cs) = rotation.sin_cos();
+        self.glyph(x, y, sz, width * sz, rgb(ink), |xx, yy| {
+            let (u, v) = (xx * cs + yy * sn, yy * cs - xx * sn);
+            let line = |a: f32, b: f32, c: f32, d: f32| {
+                let (dx, dy) = (c - a, d - b);
+                let t = (((u - a) * dx + (v - b) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+                ((u - a - dx * t).powi(2) + (v - b - dy * t).powi(2)).sqrt()
+            };
+            let arc =
+                |a: f32, b: f32, r: f32| (((u - a).powi(2) + (v - b).powi(2)).sqrt() - r).abs();
+            let box_line = |a: f32, b: f32, h: f32, w: f32, r: f32| {
+                let dx = ((u - a).abs() - w + r).max(0.);
+                let dy = ((v - b).abs() - h + r).max(0.);
+                ((dx * dx + dy * dy).sqrt() - r).abs()
+            };
+            let cross = |r: f32| line(-r, -r, r, r).min(line(-r, r, r, -r));
+            let plus =
+                |x: f32, y: f32, r: f32| line(x - r, y, x + r, y).min(line(x, y - r, x, y + r));
+            match id {
+                1 => {
+                    let ring = if u < 0. && v > -2.75 && v < 3.15 {
+                        100.
+                    } else {
+                        arc(0.3, 0., 7.9)
+                    };
+                    ring.min(arc(-6.945, 3.15, 0.))
+                        .min(line(-7.45, -7.6, -7.45, -2.65))
+                        .min(line(-7.45, -2.65, -2.65, -2.65))
+                        .min(line(0.3, -4.0, 0.3, 0.))
+                        .min(line(0.3, 0., 3.25, 1.95))
+                }
+                SHORTCUTS => {
+                    let row = if u.abs() < 6.2 && v < 1. {
+                        let x = (u / 3.).round().clamp(-2., 2.) * 3.;
+                        arc(x, if v < -1.5 { -3. } else { 0. }, 0.)
+                    } else {
+                        100.
+                    };
+                    box_line(0., 0., 7.4, 10., 2.2)
+                        .min(row)
+                        .min(line(-4., 3.5, 4., 3.5))
+                }
+                56 => line(0., -8., 8.6, 7.)
+                    .min(line(0., -8., -8.6, 7.))
+                    .min(line(-8.6, 7., 8.6, 7.))
+                    .min(line(0., -2., 0., 1.5))
+                    .min(arc(0., 4.1, 0.) - 0.2),
+                3 => cross(5.),
+                8 | 51 => {
+                    let outline = if u > 0. && v < 0. {
+                        100.
+                    } else {
+                        box_line(-0.9, 0.9, 6.6, 6.6, 2.5)
+                    };
+                    let n = 1.45 * anim;
+                    let a = 7.6 + n;
+                    outline
+                        .min(arc(-0.3, -5.7, 0.))
+                        .min(arc(5.7, 0.3, 0.))
+                        .min(line(-0.6 + n, 0.6 - n, a, -a))
+                        .min(line(1.9 + n, -a, a, -a))
+                        .min(line(a, -a, a, -1.9 - n))
+                }
+                30 | 52 => {
+                    let outline = if u > -1. && v < 1. {
+                        100.
+                    } else {
+                        box_line(-0.9, 0.9, 6.6, 6.6, 2.6)
+                    };
+                    outline
+                        .min(arc(-1.1, -5.7, 0.))
+                        .min(arc(5.7, 1.1, 0.))
+                        .min(plus(5.2, -5.2, 3.65 + anim * 0.55))
+                }
+                31 => {
+                    let back = if u < -5.4 || v < -5.4 {
+                        box_line(-2.1, -2.1, 5.7, 5.3, 2.)
+                    } else {
+                        100.
+                    };
+                    box_line(2.1, 2.1, 5.7, 5.3, 2.)
+                        .min(back)
+                        .min(arc(3.2, -5.75, 0.))
+                        .min(arc(-5.4, 3.6, 0.))
+                }
+                32 => line(-6., 0., -2., 4.).min(line(-2., 4., 6., -5.)),
+                33 => line(2., -6., -4., 0.).min(line(-4., 0., 2., 6.)),
+                53 => {
+                    // One reflected half-tooth of an eight-tooth gear on a 20-unit grid.
+                    let angle = (v.atan2(u) + std::f32::consts::PI / 8.)
+                        .rem_euclid(std::f32::consts::PI / 4.)
+                        - std::f32::consts::PI / 8.;
+                    let length = u.hypot(v);
+                    let (a, b) = (length * angle.cos(), length * angle.sin().abs());
+                    let d = |x: f32, y: f32, end_x: f32, end_y: f32| {
+                        let (dx, dy) = (end_x - x, end_y - y);
+                        let q = (((a - x) * dx + (b - y) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+                        (a - x - dx * q).hypot(b - y - dy * q)
+                    };
+                    arc(0., 0., 3.)
+                        .min(d(8.85, 0., 8.85, 0.87))
+                        .min(d(8.85, 0.87, 6.70, 2.03))
+                        .min(d(6.70, 2.03, 6.18, 3.30))
+                }
+                54 => line(0., -8., 0., -1.).min(if u.abs() < 3. && v < 0. {
+                    100.
+                } else {
+                    arc(0., 1., 7.)
+                }),
+                11 => plus(0., -3.2, 5.6).min(line(-5.6, 6., 5.6, 6.)),
+                12 => line(-6.5, 7.2, 6.5, -7.2)
+                    .min(arc(-4.8, -4.8, 2.8))
+                    .min(arc(4.8, 4.8, 2.8)),
+                13 => line(-7.8, 0., 7.8, 0.).min(arc(0., v.signum() * 5.7, 0.) - 0.5),
+                17 => cross(5.4),
+                21 => line(-7.8, 0., 7.8, 0.),
+                25 => plus(0., 0., 7.6),
+                28 => {
+                    let outline = if u < -3.7 {
+                        100.
+                    } else {
+                        box_line(1.8, 0., 6.8, 8.6, 2.)
+                    };
+                    let e = v.abs();
+                    let d =
+                        (((u + 10.5) * 6.8 - e * 6.8).abs() / 9.617).max((-10.5 - u).max(e - 6.8));
+                    outline
+                        .min(if u <= -3.65 { d } else { 100. })
+                        .min(line(-0.8, -2.8, 4.8, 2.8))
+                        .min(line(4.8, -2.8, -0.8, 2.8))
+                }
+                29 => line(-7.5, -3., 7.5, -3.).min(line(-7.5, 3., 7.5, 3.)),
+                _ => 100.,
+            }
+        })
+    }
+    fn wave(&mut self, b: Box4, offset: [f32; 2], phase: f32, r: f32, ink: u32) {
+        if phase >= 1. {
+            return;
+        }
+        let [x, y, w, h] = b;
+        let front = motion::ease(phase) * 55.;
+        for j in (2. * y) as usize..(2. * (y + h)) as usize {
+            for i in (2. * x) as usize..(2. * (x + w)) as usize {
+                let dx = i as f32 / 2. - x - w * 0.5;
+                let dy = j as f32 / 2. - y - h * 0.5;
+                if (dx.abs() - w / 2. + r).max(0.).powi(2) + (dy.abs() - h / 2. + r).max(0.).powi(2)
+                    > r * r
+                {
+                    continue;
+                }
+                let dist = ((dx - offset[0]).powi(2) + (dy - offset[1]).powi(2)).sqrt();
+                let glow = (1. - ((dist - front) / 16.).abs()).max(0.);
+                let alpha = (1. - phase) * (glow * 48. + (1. - dist / 48.).max(0.) * 33.);
+                let p = &mut self.buf[j * self.w + i];
+                *p = mix(*p, rgb(ink), alpha as u32)
+            }
+        }
+    }
+}
+fn amount_size(v: &str, width: i32, max: i32) -> i32 {
+    let em: f32 = v
+        .chars()
+        .map(|c| match c {
+            '.' | ',' => 0.26,
+            '−' => 0.77,
+            _ => 0.58,
+        })
+        .sum();
+    max.min((width as f32 / em.max(1.)) as i32)
+}
+// Crop the glass at native DPI. The digits never stretch or shift.
+pub fn pill_rect(a: &Panel, f: motion::Frame, [x, y, w, h]: [i32; 4]) -> [i32; 4] {
+    let Some((_, n)) = &a.pair else {
+        return [x, y, w, h];
+    };
+    let v = pretty(n);
+    let em: f32 = v
+        .chars()
+        .map(|c| match c {
+            '.' | ',' => 0.30,
+            '−' | '-' => 0.82,
+            _ => 0.59,
+        })
+        .sum();
+    let compact = (em * 18. + 34.).clamp(72., 188.);
+    let width = (compact + 68. * f.unfold).min(PW as f32);
+    let dx = ((PW as f32 - width) * w as f32 / (2 * PW) as f32).round() as i32;
+    let dy = ((2. - 2. * f.unfold) * h as f32 / PH as f32).round() as i32;
+    [x + dx, y + dy, w - 2 * dx, h - 2 * dy]
+}
+#[derive(Clone, Copy)]
+pub struct Appearance {
+    pub icons: [HICON; 3],
+    pub theme: usize,
+    pub light: bool,
+    pub strength: u32,
+    pub neutral: bool,
+    pub autostart: bool,
+}
+pub unsafe fn render(
+    dc: HDC,
+    buf: &mut [u32],
+    a: &Panel,
+    appearance: Appearance,
+    f: motion::Frame,
+    dirty: Rows,
+) {
+    let Appearance {
+        icons,
+        theme,
+        light,
+        strength,
+        neutral,
+        autostart,
+    } = appearance;
+    let c = Canvas(dc, std::cell::Cell::new((0, null_mut())));
+    SetBkMode(dc, TRANSPARENT as i32);
+    let mut t = if light { LIGHT } else { DARK };
+    if !neutral {
+        t.bg = rgb(if light { 0xf3f4f7 } else { 0x1e2127 });
+        t.surface = rgb(if light { 0xf8f9fb } else { 0x2a2e35 });
+        t.text = rgb(if light { 0x1a1c21 } else { 0xf3f5f8 });
+        t.muted = rgb(if light { 0x373d47 } else { 0xdfe3e9 });
+    }
+    if theme == 3 {
+        t.bg = 0;
+        t.surface = 0x0b0b0b;
+    }
+    let accent = if neutral { t.text } else { rgb(0x2466c9) };
+    let on_accent = if neutral { t.bg } else { 0xffffff };
+    let lit = if neutral { t.text } else { rgb(0x4a90ff) };
+    let pill = a.pair.is_some();
+    let (w, h) = a.size();
+    let mut px = Raster {
+        dirty,
+        buf,
+        w: 2 * w as usize,
+    };
+    px.background(&a.glass, t, light, theme == 3, strength, neutral);
+    if let Some((_, n)) = &a.pair {
+        let val = pretty(n);
+        let k = f.unfold;
+        let [left, _, width, _] = pill_rect(a, f, [0, 0, PW, PH]);
+        let fade = ((k - 0.35) / 0.65).clamp(0., 1.);
+        if fade > 0. {
+            for (id, x) in [(31, left + 20), (3, left + width - 20)] {
+                let hot = if a.focus == id {
+                    1.
+                } else if f.target == id {
+                    f.glow
+                } else {
+                    0.
+                };
+                let failed = id == 31 && a.notice.is_some();
+                let ink = if failed {
+                    close_ink(light, hot)
+                } else if id == 31 && a.copied {
+                    t.text
+                } else if id == 3 {
+                    close_ink(light, hot)
+                } else {
+                    mix(t.muted, t.text, (hot * 256.) as u32)
+                };
+                let bg = rgb(px.buf[(PH * 2 * PW + 2 * x) as usize]);
+                px.icon(
+                    if failed {
+                        56
+                    } else if id == 31 && a.copied {
+                        32
+                    } else {
+                        id
+                    },
+                    x as f32,
+                    20.,
+                    (0.58 + 0.29 * fade + 0.12 * hot)
+                        * if id == 31 && a.copied {
+                            0.65 + 0.35 * f.check
+                        } else {
+                            1.
+                        },
+                    mix(bg, ink, (fade * 256.) as u32),
+                );
+            }
+        }
+        c.label(
+            &val,
+            (40, 19, 176),
+            amount_size(&val, 174, 18),
+            true,
+            if a.focus == 9 { lit } else { t.text },
+            DT_CENTER,
+        );
+        return;
+    }
+    let bounds = |id| bounds(id, a.page, pill);
+    let active = |id| if f.target == id { f.icon } else { 0. };
+    let danger = |id| matches!(id, 49 | 54) || id == 3 && !matches!(a.page, 1 | 2 | 4);
+    let ink = |id| {
+        if f.target != id {
+            return t.muted;
+        }
+        let active = if neutral {
+            t.text
+        } else if light {
+            rgb(if danger(id) { 0xa52322 } else { 0x064da9 })
+        } else {
+            0xffffff
+        };
+        mix(t.muted, active, (f.glow * 256.) as u32)
+    };
+    let radius = |id| match (a.page, id) {
+        (1, 40..=45) => 12.,
+        (2, 40..=43) => 9.,
+        (2, 45 | 48) => 8.,
+        (2, SLIDER | 46 | 49) | (3, 51..=54) | (_, 10..=29) => 10.,
+        _ => 8.,
+    };
+    let error = rgb(if light {
+        0xb0283a
+    } else if theme == 3 {
+        0xff807b
+    } else {
+        0xff9ba4
+    });
+    let result = if a.calculator() { a.result() } else { Ok(0) };
+    let message = a
+        .notice
+        .or_else(|| result.err().filter(|e| *e != Problem::Incomplete || a.done));
+    let mut labels = Vec::with_capacity(if a.page == 0 { 20 } else { 0 });
+    if !pill && a.page == 0 {
+        for id in 10..30 {
+            let i = (id - 10) as usize;
+            if !dirty.contains_key(i) {
+                continue;
+            }
+            let [x, top, w, h] = bounds(id);
+            let y = top + f.rise(i / 4);
+            let k = f.pressure[i];
+            let sz = 1. - k * 0.066;
+            let b = [
+                x + (w - w * sz) / 2.,
+                y + (h - h * sz) / 2. + k * 0.9,
+                w * sz,
+                h * sz,
+            ];
+            let special = id == 29;
+            let op = i % 4 == 3;
+            let func = i < 3 || i == 18;
+            let (fill, opacity) = if special {
+                (
+                    if neutral {
+                        accent
+                    } else {
+                        rgb(if light { 0x095edb } else { 0x1469ee })
+                    },
+                    256,
+                )
+            } else if light {
+                if op {
+                    (0, 36)
+                } else if func {
+                    (0, 19)
+                } else {
+                    (0xffffff, 187)
+                }
+            } else {
+                (
+                    0xffffff,
+                    if op {
+                        48
+                    } else if func {
+                        32
+                    } else {
+                        19
+                    },
+                )
+            };
+            let r = radius(id) * sz;
+            px.card(
+                b,
+                r,
+                (fill, opacity),
+                (
+                    t.text,
+                    if special {
+                        60
+                    } else if light {
+                        10
+                    } else {
+                        16
+                    },
+                ),
+                0.,
+                true,
+            );
+            let q = if special {
+                on_accent
+            } else if id == f.target && f.glow > 0. {
+                mix(t.text, ink(id), (f.glow * 256.) as u32)
+            } else {
+                t.text
+            };
+            if k > 0. {
+                px.card(
+                    b,
+                    r,
+                    (q, (k * 37.) as u32),
+                    (q, (k * 38.) as u32),
+                    k * 0.35,
+                    false,
+                )
+            }
+            px.wave(b, f.origin[i], f.waves[i], r, q);
+            labels.push((id, x + w / 2., y + h / 2. + k * 0.9, sz, q));
+        }
+    } else if a.page == 2 || a.page == 3 {
+        let mut card = |b| {
+            px.card(
+                b,
+                12.,
+                (t.text, if light { 10 } else { 13 }),
+                (t.text, 20),
+                0.,
+                false,
+            )
+        };
+        if a.page == 2 {
+            card([14., 64., 292., 211.]);
+            card([14., 287., 292., 56.]);
+        } else {
+            card([10., 52., 300., 102.]);
+        }
+        let foot = h as f32 - 52.;
+        px.card(
+            [0., foot, 320., 52.],
+            0.,
+            (0, if light { 8 } else { 26 }),
+            (0, 0),
+            0.,
+            false,
+        );
+        px.card([1., foot, 318., 1.], 0.5, (t.text, 24), (0, 0), 0., false);
+        if a.page == 2 {
+            for y in [150., 224.] {
+                px.card([26., y, 268., 1.], 0.5, (t.text, 23), (0, 0), 0., false)
+            }
+            px.card(
+                bounds(40 + theme as i32),
+                9.,
+                (accent, 256),
+                (lit, 90),
+                0.,
+                true,
+            );
+            let x = 34. + strength as f32 * 2.52;
+            px.card([34., 201., 252., 4.], 2., (t.text, 45), (0, 0), 0., false);
+            if x > 35. {
+                px.card([34., 201., x - 34., 4.], 2., (lit, 255), (0, 0), 0., false);
+            }
+            if a.focus == SLIDER || a.sliding || a.hot == SLIDER {
+                px.card(
+                    [x - 13., 190., 26., 26.],
+                    13.,
+                    (lit, 35),
+                    (lit, if a.focus == SLIDER { 120 } else { 50 }),
+                    0.,
+                    false,
+                );
+            }
+            px.card(
+                [x - 9., 194., 18., 18.],
+                9.,
+                (0xffffff, 255),
+                (0, 50),
+                0.,
+                false,
+            );
+            px.card([x - 5., 198., 10., 10.], 5., (lit, 256), (0, 0), 0., false);
+        }
+    } else if !pill && a.page == 1 {
+        for id in controls(a)
+            .iter()
+            .copied()
+            .filter(|id| (40..=48).contains(id))
+        {
+            px.card(
+                bounds(id),
+                radius(id),
+                (
+                    if light { t.surface } else { t.text },
+                    if light { 147 } else { 16 },
+                ),
+                (t.text, 17),
+                0.,
+                false,
+            )
+        }
+    }
+    if f.glow > 0.01 && !matches!(f.target, 31 | SLIDER) && f.rect[2] > 1. {
+        let id = f.target;
+        let mut b = f.rect;
+        if (10..30).contains(&id) {
+            let k = f.pressure[(id - 10) as usize];
+            let dx = k * b[2] * 0.033;
+            let dy = k * b[3] * 0.033;
+            b = [
+                b[0] + dx,
+                b[1] + dy + k * 0.9 + f.rise((id - 10) as usize / 4),
+                b[2] - 2. * dx,
+                b[3] - 2. * dy,
+            ]
+        }
+        let primary = id == 29 || a.page == 2 && id == 40 + theme as i32;
+        let red = danger(id) && !neutral;
+        let glow = if red { rgb(0xff453a) } else { lit };
+        let rim = if light || neutral {
+            glow
+        } else if red {
+            rgb(0xff8a80)
+        } else {
+            rgb(0x97c0ff)
+        };
+        let row = b[2] >= 160.;
+        let k = f.glow;
+        let alpha = if a.page == 2 && matches!(id, 45 | 48) {
+            if light {
+                26.
+            } else {
+                38.
+            }
+        } else if primary {
+            20.
+        } else {
+            (if row { 52. } else { 110. }) * if light { 0.70 } else { 1. }
+        };
+        let r = radius(id).min(b[3] / 2.);
+        let border = if a.page == 2 && matches!(id, 45 | 48) {
+            74.
+        } else if row {
+            110.
+        } else {
+            150.
+        };
+        px.card(
+            b,
+            r,
+            (if primary { on_accent } else { glow }, (alpha * k) as u32),
+            (rim, (border * k) as u32),
+            if a.page == 2 && matches!(id, 45 | 48) {
+                0.
+            } else if row {
+                k * 0.42
+            } else {
+                k
+            },
+            false,
+        );
+    }
+    if a.focus > 0 && a.focus != SLIDER {
+        px.card(
+            bounds(a.focus),
+            radius(a.focus),
+            (t.bg, 0),
+            (t.text, 233),
+            0.,
+            false,
+        )
+    }
+    px.icon(
+        if matches!(a.page, 1 | 2 | 4) { 33 } else { 3 },
+        288.,
+        29.,
+        1.,
+        ink(3),
+    );
+    let mark = icons[if !neutral {
+        0
+    } else if light {
+        2
+    } else {
+        1
+    }];
+    if a.page == 3 {
+        for i in 0..4 {
+            px.symbol(
+                51 + i,
+                29.,
+                if i == 3 { 188. } else { 69. + 34. * i as f32 },
+                0.92,
+                ink(51 + i),
+                active(51 + i),
+            )
+        }
+    } else if a.page == 4 {
+        px.card(
+            [14., 64., 292., 340.],
+            12.,
+            (t.text, if light { 9 } else { 13 }),
+            (t.text, 20),
+            0.,
+            false,
+        );
+        for i in 1..10 {
+            px.card(
+                [26., 64. + 34. * i as f32, 268., 1.],
+                0.5,
+                (t.text, 20),
+                (0, 0),
+                0.,
+                false,
+            );
+        }
+    } else if a.page == 2 {
+        px.icon(
+            SHORTCUTS,
+            248.,
+            29.,
+            0.94 + 0.06 * active(SHORTCUTS),
+            ink(SHORTCUTS),
+        );
+        for (id, y, on) in [(45, 250., neutral), (48, 315., autostart)] {
+            let v = if f.turning == id { f.switch } else { 1. };
+            let pos = if on { v } else { 1. - v };
+            px.card(
+                [252., y - 10., 40., 20.],
+                10.,
+                (if on { lit } else { t.text }, if on { 255 } else { 24 }),
+                (t.muted, if on { 0 } else { 135 }),
+                0.,
+                false,
+            );
+            px.card(
+                [255. + 20. * pos, y - 7., 14., 14.],
+                7.,
+                (if on { on_accent } else { t.muted }, 255),
+                (t.bg, 14),
+                0.,
+                false,
+            )
+        }
+        px.icon(
+            54,
+            bounds(49)[0] + bounds(49)[2] * 0.5 - 16.,
+            444.,
+            0.86,
+            ink(49),
+        );
+        px.icon(
+            33,
+            bounds(46)[0] + bounds(46)[2] * 0.5 - 17.,
+            444.,
+            0.79,
+            ink(46),
+        );
+    } else if a.page == 0 {
+        px.symbol(53, 128., 29., 0.96, ink(2), active(2));
+        for (id, x) in [(1, 168.), (8, 208.), (30, 248.)] {
+            px.symbol(id, x, 29., 1. + 0.052 * active(id), ink(id), active(id))
+        }
+        if message.is_some() {
+            px.icon(56, 33., 116., 0.94, error);
+        } else {
+            px.icon(
+                if a.copied { 32 } else { 31 },
+                33.,
+                117.,
+                if a.copied {
+                    0.65 + 0.32 * f.check
+                } else {
+                    0.91
+                },
+                if a.copied || a.hot == 31 {
+                    t.text
+                } else {
+                    t.hint
+                },
+            );
+        }
+        for &(id, x, y, sz, col) in &labels {
+            if matches!(id, 11..=13 | 17 | 21 | 25 | 28 | 29) {
+                px.icon(id, x, y, sz * if id == 29 { 1.15 } else { 1. }, col)
+            }
+        }
+    }
+    // Put contextual hints in the existing title space, so neither the
+    // expression nor the answer is ever covered while inspecting a control.
+    let hint = if a.calculator() && f.hint > 0. && message.is_none() {
+        match a.hot {
+            30 => Some(("New", "Ctrl+N")),
+            31 => Some(("Copy", "Ctrl+C")),
+            8 => Some(("Pop out", "Ctrl+P")),
+            1 => Some(("History", "")),
+            2 => Some(("Settings", "")),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    let backdrop = rgb(px.buf[58 * px.w + 108]);
+    DrawIconEx(dc, 36, 34, mark, 48, 48, 0, null_mut(), DI_NORMAL);
+    if let Some((name, key)) = hint {
+        let alpha = (f.hint * 256.) as u32;
+        let lift = ((1. - f.hint) * 3.).round() as i32;
+        c.label(
+            name,
+            (48, if key.is_empty() { 29 } else { 21 } + lift, 63),
+            13,
+            true,
+            mix(backdrop, t.text, alpha),
+            0,
+        );
+        c.label(
+            key,
+            (48, 37 + lift, 63),
+            12,
+            false,
+            mix(backdrop, t.muted, alpha),
+            0,
+        );
+    } else {
+        c.label(
+            match a.page {
+                1 => "History",
+                2 => "Settings",
+                4 => "Shortcuts",
+                _ => "Skysum",
+            },
+            (48, 29, 85),
+            15,
+            true,
+            t.text,
+            0,
+        );
+    }
+    if a.page == 4 {
+        for (i, &(action, key)) in HELP.iter().enumerate() {
+            let y = 81 + i as i32 * 34;
+            c.label(action, (26, y, 152), 13, false, t.text, 0);
+            c.label(key, (180, y, 114), 13, true, t.muted, DT_RIGHT);
+        }
+        c.label(
+            "Use parentheses to group terms.",
+            (16, 436, 288),
+            13,
+            false,
+            t.muted,
+            DT_CENTER,
+        );
+        return;
+    }
+    if a.page == 3 {
+        for (i, s) in [
+            "Open calculator",
+            "New calculator",
+            "Settings",
+            "Quit Skysum",
+        ]
+        .iter()
+        .enumerate()
+        {
+            c.label(
+                s,
+                (50, if i == 3 { 188 } else { 69 + i as i32 * 34 }, 200),
+                13,
+                false,
+                t.text,
+                0,
+            )
+        }
+        c.label("Ctrl+N", (223, 103, 70), 12, false, t.muted, DT_RIGHT);
+        return;
+    }
+    if a.page == 2 {
+        c.label("Theme", (26, 86, 150), 13, true, t.text, 0);
+        if a.hot == SHORTCUTS || a.focus == SHORTCUTS {
+            c.label(
+                "Shortcuts   F1",
+                (180, 86, 112),
+                12,
+                false,
+                t.muted,
+                DT_RIGHT,
+            )
+        }
+        for (i, name) in THEMES.iter().enumerate() {
+            c.label(
+                name,
+                (22 + i as i32 * 69, 124, 68),
+                13,
+                i == theme,
+                if i == theme { on_accent } else { t.text },
+                DT_CENTER,
+            )
+        }
+        c.label("Transparency", (26, 173, 190), 13, false, t.text, 0);
+        c.label(
+            &format!("{strength}%"),
+            (220, 173, 72),
+            13,
+            true,
+            t.muted,
+            DT_RIGHT,
+        );
+        c.label("Monochrome", (26, 250, 206), 13, false, t.text, 0);
+        c.label(
+            if a.failed {
+                "Startup change failed"
+            } else {
+                "Start with Windows"
+            },
+            (26, 315, 210),
+            13,
+            false,
+            if a.failed { error } else { t.text },
+            0,
+        );
+        c.label(
+            if a.focus == SLIDER {
+                "←   Adjust by 5%   →"
+            } else if strength == 0 {
+                "Solid background"
+            } else if a.glass.data.is_empty() {
+                "Live transparency without blur"
+            } else if theme == 3 {
+                "OLED uses a denser tint"
+            } else {
+                "Frosted glass"
+            },
+            (22, 372, 276),
+            12,
+            false,
+            t.muted,
+            DT_CENTER,
+        );
+        c.label(
+            concat!("v", env!("CARGO_PKG_VERSION")),
+            (20, 444, 80),
+            12,
+            false,
+            t.muted,
+            0,
+        );
+        c.label("Quit", (146, 444, 40), 13, false, t.text, DT_CENTER);
+        c.label("Back", (241, 444, 44), 13, false, t.text, DT_CENTER);
+        return;
+    }
+    if a.page == 1 {
+        if a.history.is_empty() {
+            c.label(
+                "No calculations yet",
+                (16, 218, 288),
+                15,
+                true,
+                t.text,
+                DT_CENTER,
+            );
+            c.label(
+                "Press Enter or = to save a calculation.",
+                (16, 244, 288),
+                13,
+                false,
+                t.muted,
+                DT_CENTER,
+            );
+        } else {
+            c.label(
+                "Select a calculation to use it again.",
+                (21, 77 + (4. * f.page) as i32, 278),
+                13,
+                false,
+                t.muted,
+                0,
+            );
+        }
+        for (i, (s, n)) in a.history.iter().enumerate() {
+            let y = 104 + i as i32 * 60 + f.rise(i).round() as i32;
+            c.label(&pretty(s), (31, y + 15, 258), 12, false, t.muted, DT_RIGHT);
+            let amount = pretty(n);
+            c.label(
+                &amount,
+                (31, y + 35, 258),
+                amount_size(&amount, 256, 17),
+                true,
+                t.text,
+                DT_RIGHT,
+            )
+        }
+        return;
+    }
+    let single = !a.done
+        && !a
+            .expr
+            .trim_start_matches('-')
+            .contains(['+', '-', '*', '/', '%', '(', ')'])
+        && message.is_none();
+    let exp = if single {
+        String::new()
+    } else {
+        format!(
+            "{}{}",
+            pretty(&a.expr),
+            if a.done && result.is_ok() { " =" } else { "" }
+        )
+    };
+    let len = exp.chars().count();
+    let end = len - a.scroll.min(len.saturating_sub(24));
+    let start = end.saturating_sub(24);
+    let shown = format!(
+        "{}{}{}",
+        if start > 0 { "…" } else { "" },
+        exp.chars()
+            .skip(start)
+            .take(end - start)
+            .collect::<String>(),
+        if end < len { "…" } else { "" }
+    );
+    c.label(
+        &shown,
+        (21, 72, 276),
+        if len > 23 { 14 } else { 17 },
+        false,
+        if a.done { t.hint } else { t.muted },
+        DT_RIGHT,
+    );
+    if let Some(problem) = message {
+        c.label(
+            problem.message(),
+            (54, 116, 242),
+            if problem == Problem::Paste { 15 } else { 17 },
+            true,
+            error,
+            DT_RIGHT,
+        );
+    } else {
+        let val = if single && !a.expr.is_empty() {
+            pretty(&a.expr)
+        } else if let Ok(n) = result {
+            pretty(&number(n))
+        } else {
+            "…".to_owned()
+        };
+        let size = amount_size(&val, 239, 48);
+        let y = 114 + (f.lift * 4.).round() as i32;
+        let dy = (f.digit * 3.).round() as i32;
+        if dy > 0 && single && val.ends_with(|c: char| c.is_ascii_digit()) {
+            let edge = 594 - (size as f32 * 1.1).round() as i32;
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, 0, 0, edge, 320);
+            c.label(&val, (55, y, 242), size, false, t.text, DT_RIGHT);
+            RestoreDC(dc, saved);
+            let saved = SaveDC(dc);
+            IntersectClipRect(dc, edge, 0, 640, 320);
+            c.label(&val, (55, y + dy, 242), size, false, t.text, DT_RIGHT);
+            RestoreDC(dc, saved);
+        } else {
+            c.label(
+                &val,
+                (55, y + if single { 0 } else { dy.min(1) }, 242),
+                size,
+                false,
+                t.text,
+                DT_RIGHT,
+            )
+        }
+    }
+    for (id, x, y, sz, col) in labels {
+        if !matches!(id, 11..=13 | 17 | 21 | 25 | 28 | 29) {
+            let key = KEYS[(id - 10) as usize];
+            let size = if id == 10 { 18. } else { 24. };
+            c.label(
+                key,
+                (x as i32 - 31, y.round() as i32 - 1, 62),
+                (size * sz).round() as i32,
+                false,
+                col,
+                DT_CENTER,
+            )
+        }
+    }
+}
+#[test]
+fn monochrome() {
+    for t in [LIGHT, DARK] {
+        for c in [t.text, t.hint, t.muted, t.surface, t.bg] {
+            assert_eq!(c, (c & 255) * 0x10101)
+        }
+    }
+}
+
+#[test]
+fn glass_response() {
+    let g = glass::Glass {
+        w: 2,
+        h: 2,
+        data: vec![[26, 25, 24], [230, 148, 129], [26, 25, 24], [230, 148, 129]],
+    };
+    let sample = |v, mono| {
+        let mut buf = vec![0; 200];
+        Raster {
+            dirty: Rows::ALL,
+            buf: &mut buf,
+            w: 20,
+        }
+        .background(&g, DARK, false, false, v, mono);
+        buf
+    };
+    let solid = sample(0, false);
+    assert_eq!(solid[0], solid[19]);
+    let glass = sample(65, false);
+    assert_ne!(glass[0], glass[19]);
+    let mono = sample(65, true);
+    assert_ne!(mono[0], mono[19]);
+    assert!(mono.iter().all(|&n| n == (n & 255) * 0x10101));
+    assert!(sample(90, true)[19] > sample(30, true)[19]);
+}
+
+#[test]
+fn pill_actions_stay_outside_resting_number() {
+    for n in ["1", "1721.5", "-999999999999.123456789"] {
+        let mut p = Panel {
+            pair: Some((String::new(), n.into())),
+            ..Default::default()
+        };
+        p.motion.reduced = true;
+        let [left, _, width, height] = pill_rect(&p, p.motion.frame(0.), [0, 0, PW, PH]);
+        assert_eq!(height, 36);
+        p.motion.expand(true, 0.);
+        let [x, _, w, h] = pill_rect(&p, p.motion.frame(0.), [0, 0, PW, PH]);
+        assert_eq!(h, 40);
+        assert_eq!(x * 2 + w, PW);
+        assert_eq!(hit(&p, x + 20, 20), 31);
+        assert_eq!(hit(&p, x + w - 20, 20), 3);
+        for at in left..left + width {
+            assert_eq!(hit(&p, at, 20), 9);
+        }
+    }
+}
+
+fn close_ink(light: bool, hot: f32) -> u32 {
+    mix(
+        rgb(if light { 0xb5232c } else { 0xff726e }),
+        rgb(if light { 0x91121e } else { 0xffa09b }),
+        (hot * 256.) as u32,
+    )
+}
+#[test]
+fn pill_cross_is_red_in_dib() {
+    for light in [false, true] {
+        for hot in [0., 0.5, 1.] {
+            let mut buf = vec![if light { 0xffffff } else { 0 }; 80 * 80];
+            Raster {
+                dirty: Rows::ALL,
+                buf: &mut buf,
+                w: 80,
+            }
+            .icon(3, 20., 20., 0.87, close_ink(light, hot));
+            let c = buf[40 * 80 + 40];
+            let red = (c >> 16) & 255;
+            assert!(red > (c & 255) + 60 && red > ((c >> 8) & 255) + 60, "{c:x}");
+        }
+    }
+}
+
+#[test]
+fn same_glass_for_panel_and_result() {
+    let g = glass::Glass {
+        w: 2,
+        h: 2,
+        data: vec![[0, 0, 0], [0, 0, 255], [0, 255, 0], [255, 255, 255]],
+    };
+    for (light, oled) in [(false, false), (true, false), (false, true)] {
+        for n in [0, 25, 50, 65, 75, 100] {
+            let sample = |w: usize, h: usize| {
+                let mut buf = vec![0; w * h];
+                Raster {
+                    dirty: Rows::ALL,
+                    buf: &mut buf,
+                    w,
+                }
+                .background(
+                    &g,
+                    if light { LIGHT } else { DARK },
+                    light,
+                    oled,
+                    n,
+                    false,
+                );
+                let mut points = [
+                    0u32,
+                    w as u32 / 2,
+                    (w * h / 2) as u32,
+                    (w * h / 2 + w / 2) as u32,
+                ]
+                .map(|i| buf[i as usize] | 0xff000000);
+                glass::transmit(&mut points, n, light, oled);
+                points
+            };
+            let big = sample(640, 940);
+            assert_eq!(big, sample(512, 80));
+            for c in big {
+                assert_eq!(c >> 24, 255 - (if oled { 74 } else { 105 }) * n / 100);
+            }
+        }
+    }
+}
