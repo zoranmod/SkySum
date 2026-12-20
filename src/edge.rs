@@ -263,7 +263,7 @@ pub unsafe fn show(
 #[test]
 fn corners() {
     for dpi in [96, 120, 144, 168, 192, 240, 288] {
-        for (width, height) in [(320, 470), (320, 214), (PW, PH)] {
+        for (width, height) in [(320, 470), (320, 214), (320, 252), (PW, PH)] {
             let (w, h, m) = (width * dpi / 96, height * dpi / 96, inset(dpi));
             let stride = (w + 2 * m) as usize;
             let mut buf = vec![0xffffff; stride * (h + 2 * m) as usize];

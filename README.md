@@ -2,18 +2,28 @@
 
 A small Windows tray calculator written in Rust. Type a calculation, float the answer on your desktop, and start another one. Click a floating number to bring it back into a calculation.
 
-[Download for Windows x64](https://github.com/zoranmod/SkySum/releases/latest/download/Skysum-windows-x64.zip) · [Releases and checksums](https://github.com/zoranmod/SkySum/releases) · [Watch the short demo](Skysum-motion.mp4)
+[Download for Windows x64](https://github.com/zoranmod/SkySum/releases/latest/download/Skysum-windows-x64.zip) · [Releases and checksums](https://github.com/zoranmod/SkySum/releases) · [Watch the earlier demo](Skysum-motion.mp4)
 
 ![Skysum with one calculator and two floating results. Hovering over a number reveals Copy and Close.](Skysum.png)
 
 ## Get started
 
-1. Extract **Skysum.exe** to a folder you want to keep. The Windows x64 build is portable and unsigned.
+1. Extract **Skysum.exe** to a folder you want to keep. The Windows x64 build is portable and has no Windows Authenticode certificate.
 2. Run it and look for **∑** by the clock. Click to show or hide the main calculator. Right-click for the menu. If Windows puts the icon in the overflow, drag it next to the clock.
 3. Type **840 + 375,5** and press **Ctrl+P**. A small floating result appears. Try **24 × 68**, then press **Ctrl+P** again.
 4. To add the two results, click the first number, press **+**, click the second number and press **Enter**. The result is **2.847,5**.
 
 Drag a result by its number. Hover to reveal Copy and the red Close button. Use **Ctrl+N**, Shift-click ∑ or run the executable again for another calculator. A hidden main window reopens first. Drag a calculator by its title.
+
+Drag any corner to resize a calculator proportionally from 80% to 180%, within the available screen area. Skysum remembers the last size for new windows and your next launch. The tray menu and floating results keep their own sizes.
+
+## Updates
+
+Right-click **∑** and choose **Settings**, or press **Ctrl+,** inside a calculator. Use **Check for updates** at any time. By default Skysum checks GitHub for the latest stable release once every 24 hours while running. Switch off **Check daily for updates** for manual checks only. Available versions appear in Settings and the tray menu.
+
+Read the highlights and choose **Later** or **Update**. Updating closes all Skysum windows, including floating results and unfinished calculations. Saved history and settings remain. Use a writable folder. Skysum verifies a detached Ed25519 signature covering the version and executable digest before replacement. It keeps the previous executable until the new tray starts and attempts to restore it if startup fails.
+
+Versions through 0.6.0 require a manual upgrade. Quit Skysum, extract the ZIP and replace the old executable.
 
 ## Keyboard and history
 
@@ -58,7 +68,7 @@ Choose System, Light, Dark or OLED. Move **Transparency** to adjust all calculat
 
 Skysum stores confirmed expressions and timestamps in **%LOCALAPPDATA%\Skysum\history.dat**, protected with Windows Data Protection for the current user. It recalculates the results when it opens the file. If the existing file cannot be read, Skysum leaves it intact until you explicitly clear it. Use **Clear all** before removing the app if you want to remove the saved history too.
 
-Skysum accesses the clipboard on explicit copy or paste. When glass is enabled, the app samples the area under a window on opening, after a move or after a display change, keeps a small blurred version in memory and uses live transparency between samples. It never streams or saves desktop captures. The app has no telemetry, network service or automatic updater.
+Skysum accesses the clipboard on explicit copy or paste. When glass is enabled, the app samples the area under a window on opening, after a move or after a display change, keeps a small blurred version in memory and uses live transparency between samples. It never streams or saves desktop captures. Skysum has no telemetry. Update checks request public release metadata from GitHub. Only choosing Update downloads the signature and executable. Calculations, clipboard contents, settings and desktop samples stay local.
 
 Preferences are stored under **HKCU\Software\Skysum**. The optional **Start with Windows** switch creates a per-user Run entry that launches the executable with **--tray**. Turn it off before moving or deleting the executable. To exit completely, right-click ∑ and choose **Quit Skysum**.
 

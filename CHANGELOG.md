@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0
+
+- Drag any corner to resize Skysum
+- Keep your size across restarts
+- Find Settings in the tray or use Ctrl+,
+- Review changes and update in one click
+- Use the new capsule icon to float a result.
+- Verify signed in-app updates and check for stable releases daily or manually.
+
 ## 0.6.0
 
 - Share up to 500 confirmed calculations across windows and restarts. Windows protects the local history file for the signed-in user.

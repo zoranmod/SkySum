@@ -112,7 +112,7 @@ impl Canvas {
 }
 
 use motion::Box4;
-pub fn bounds(id: i32, _page: i32, pill: bool) -> Box4 {
+pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
     let b = match id {
         _ if pill => [0; 4],
         1 => [151, 12, 34, 34],
@@ -121,11 +121,17 @@ pub fn bounds(id: i32, _page: i32, pill: bool) -> Box4 {
         3 => [271, 12, 34, 34],
         31 => [16, 89, 288, 54],
         10..=29 => [16 + (id - 10) % 4 * 74, 160 + (id - 10) / 4 * 60, 66, 52],
-        2 => [112, 12, 32, 34],
-        40..=43 => [22 + (id - 40) * 69, 108, 68, 32],
-        SLIDER => [22, 187, 276, 32],
-        45 => [18, 228, 284, 43],
-        48 => [18, 291, 284, 48],
+
+        update::DAILY if page == 5 => [24, 277, 272, 42],
+        update::LATER => [28, 352, 92, 38],
+        update::GET => [128, 352, 164, 38],
+        update::CHECK if page == 3 => [12, 155, 296, 36],
+        update::CHECK => [18, 356, 284, 48],
+        update::DAILY => [18, 297, 284, 41],
+        40..=43 => [22 + (id - 40) * 69, 94, 68, 32],
+        SLIDER => [22, 161, 276, 32],
+        45 => [18, 197, 284, 40],
+        48 => [18, 255, 284, 40],
         49 => [116, 426, 78, 36],
         46 => [210, 426, 88, 36],
         54 => [10, 171, 300, 34],
@@ -138,7 +144,11 @@ pub fn control_rect(a: &Panel, id: i32) -> Box4 {
     if a.page == 1 {
         history::bounds(a, id)
     } else {
-        bounds(id, a.page, a.pair.is_some())
+        if a.page == 3 && id == 54 && a.offer.is_some() {
+            [10., 209., 300., 34.]
+        } else {
+            bounds(id, a.page, a.pair.is_some())
+        }
     }
 }
 pub fn controls(a: &Panel) -> &'static [i32] {
@@ -147,12 +157,28 @@ pub fn controls(a: &Panel) -> &'static [i32] {
     }
     match a.page {
         0 => &[
-            2, 1, 8, 30, 3, 31, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+            1, 8, 30, 3, 31, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
             27, 28, 29,
         ],
         1 => history::controls(a),
-        2 => &[40, 41, 42, 43, SLIDER, 45, 48, SHORTCUTS, 49, 46, 3],
+        2 => &[
+            40,
+            41,
+            42,
+            43,
+            SLIDER,
+            45,
+            48,
+            update::DAILY,
+            update::CHECK,
+            SHORTCUTS,
+            49,
+            46,
+            3,
+        ],
         4 => &[3],
+        5 => &[update::LATER, update::GET, update::DAILY],
+        3 if a.offer.is_some() => &[51, 52, 53, update::CHECK, 54, 3],
         _ => &[51, 52, 53, 54, 3],
     }
 }
@@ -501,7 +527,32 @@ impl Raster<'_> {
                     .min(line(0., -2., 0., 1.5))
                     .min(arc(0., 4.1, 0.) - 0.2),
                 3 => cross(5.),
-                8 | 51 => {
+
+                8 => {
+                    let n = anim * 1.1;
+                    box_line(0., 4.7, 4., 9., 4.)
+                        .min(line(-2. + n, -2. - n, 4. + n, -8. - n))
+                        .min(line(-1. + n, -8. - n, 4. + n, -8. - n))
+                        .min(line(4. + n, -8. - n, 4. + n, -3. - n))
+                }
+                update::CHECK => {
+                    let ring = if u > 0. && v < 0. && u > -v * 0.85 {
+                        100.
+                    } else {
+                        arc(0., 0., 7.)
+                    };
+                    ring.min(line(5., -9., 5., -4.)).min(line(0., -4., 5., -4.))
+                }
+                update::GET => {
+                    let y = 2. + anim;
+                    line(0., -8., 0., y)
+                        .min(line(-4., y - 4., 0., y))
+                        .min(line(4., y - 4., 0., y))
+                        .min(line(-7., 3., -7., 7.))
+                        .min(line(-7., 7., 7., 7.))
+                        .min(line(7., 3., 7., 7.))
+                }
+                51 => {
                     let outline = if u > 0. && v < 0. {
                         100.
                     } else {
@@ -652,6 +703,7 @@ pub struct Appearance {
     pub strength: u32,
     pub neutral: bool,
     pub autostart: bool,
+    pub updates: update::Status,
 }
 pub unsafe fn render(
     dc: HDC,
@@ -668,6 +720,7 @@ pub unsafe fn render(
         strength,
         neutral,
         autostart,
+        updates,
     } = appearance;
     let c = Canvas(dc, std::cell::Cell::new((0, null_mut())));
     SetBkMode(dc, TRANSPARENT as i32);
@@ -693,6 +746,133 @@ pub unsafe fn render(
         w: 2 * w as usize,
     };
     px.background(&a.glass, t, light, theme == 3, strength, neutral);
+    if a.page == 5 {
+        let Some(v) = a.offer else { return };
+        px.card(
+            [14., 63., 292., 344.],
+            16.,
+            (t.surface, 216),
+            (t.text, 35),
+            0.,
+            false,
+        );
+        px.icon(
+            update::GET,
+            41.,
+            94.,
+            1.,
+            if neutral { t.text } else { lit },
+        );
+        for id in [update::LATER, update::GET, update::DAILY] {
+            let rect = control_rect(a, id);
+            let hot = if a.focus == id {
+                1.
+            } else if f.target == id {
+                f.glow
+            } else {
+                0.
+            };
+            px.card(
+                rect,
+                9.,
+                if id == update::GET {
+                    (accent, 255)
+                } else {
+                    (t.text, if id == update::LATER { 20 } else { 0 })
+                },
+                (t.text, (hot * 135.) as u32),
+                0.,
+                false,
+            );
+            if hot > 0. {
+                px.card(rect, 9., (t.text, (hot * 18.) as u32), (0, 0), 0., false)
+            }
+        }
+        let on = updates.daily;
+        let p = if f.turning == update::DAILY {
+            f.switch
+        } else {
+            1.
+        };
+        px.card(
+            [244., 288., 40., 20.],
+            10.,
+            (if on { lit } else { t.text }, if on { 255 } else { 24 }),
+            (t.muted, 65),
+            0.,
+            false,
+        );
+        px.card(
+            [247. + 20. * if on { p } else { 1. - p }, 291., 14., 14.],
+            7.,
+            (if on { on_accent } else { t.muted }, 255),
+            (0, 0),
+            0.,
+            false,
+        );
+        px.card([32., 271., 256., 1.], 0.5, (t.text, 26), (0, 0), 0., false);
+        c.label("Update available", (62, 94, 224), 16, true, t.text, 0);
+        c.label(
+            &format!("Skysum {}  →  {v}", env!("CARGO_PKG_VERSION")),
+            (32, 128, 254),
+            13,
+            false,
+            t.muted,
+            0,
+        );
+        c.label("What’s new", (32, 164, 250), 13, true, t.text, 0);
+        for (i, s) in a.notes.iter().take(4).enumerate() {
+            c.label(
+                &format!("•  {s}"),
+                (32, 189 + i as i32 * 21, 256),
+                13,
+                false,
+                t.text,
+                0,
+            )
+        }
+        if a.notes.is_empty() {
+            c.label("Maintenance release", (32, 190, 250), 13, false, t.muted, 0)
+        }
+        c.label(
+            "Check daily for updates",
+            (32, 298, 205),
+            13,
+            false,
+            t.text,
+            0,
+        );
+        c.label(
+            if updates.install_failed {
+                "Update failed · Try again"
+            } else {
+                "Skysum will close all windows and restart"
+            },
+            (20, 331, 280),
+            12,
+            false,
+            if updates.install_failed {
+                rgb(0xef5350)
+            } else {
+                t.muted
+            },
+            DT_CENTER,
+        );
+        c.label("Later", (28, 371, 92), 13, true, t.text, DT_CENTER);
+        c.label(
+            if updates.installing {
+                "Updating…"
+            } else {
+                "Update"
+            },
+            (128, 371, 164),
+            13,
+            true,
+            on_accent,
+            DT_CENTER,
+        );
+        return;
+    }
     if let Some((_, n)) = &a.pair {
         let val = pretty(n);
         let k = f.unfold;
@@ -752,7 +932,7 @@ pub unsafe fn render(
         history_view::draw(&mut px, &c, a, t, light, f);
         return;
     }
-    let bounds = |id| bounds(id, a.page, pill);
+    let bounds = |id| control_rect(a, id);
     let active = |id| if f.target == id { f.icon } else { 0. };
     let danger = |id| matches!(id, 49 | 54) || id == 3 && !matches!(a.page, 2 | 4);
     let ink = |id| {
@@ -770,7 +950,7 @@ pub unsafe fn render(
     };
     let radius = |id| match (a.page, id) {
         (2, 40..=43) => 9.,
-        (2, 45 | 48) => 8.,
+        (2, 45 | 48 | update::DAILY | update::CHECK) => 8.,
         (2, SLIDER | 46 | 49) | (3, 51..=54) | (_, 10..=29) => 10.,
         _ => 8.,
     };
@@ -884,10 +1064,11 @@ pub unsafe fn render(
             )
         };
         if a.page == 2 {
-            card([14., 64., 292., 211.]);
-            card([14., 287., 292., 56.]);
+            card([14., 58., 292., 183.]);
+            card([14., 251., 292., 91.]);
+            card([14., 352., 292., 56.]);
         } else {
-            card([10., 52., 300., 102.]);
+            card([10., 52., 300., if a.offer.is_some() { 140. } else { 102. }]);
         }
         let foot = h as f32 - 52.;
         px.card(
@@ -900,7 +1081,7 @@ pub unsafe fn render(
         );
         px.card([1., foot, 318., 1.], 0.5, (t.text, 24), (0, 0), 0., false);
         if a.page == 2 {
-            for y in [150., 224.] {
+            for y in [135., 196., 296.] {
                 px.card([26., y, 268., 1.], 0.5, (t.text, 23), (0, 0), 0., false)
             }
             px.card(
@@ -912,13 +1093,13 @@ pub unsafe fn render(
                 true,
             );
             let x = 34. + strength as f32 * 2.52;
-            px.card([34., 201., 252., 4.], 2., (t.text, 45), (0, 0), 0., false);
+            px.card([34., 175., 252., 4.], 2., (t.text, 45), (0, 0), 0., false);
             if x > 35. {
-                px.card([34., 201., x - 34., 4.], 2., (lit, 255), (0, 0), 0., false);
+                px.card([34., 175., x - 34., 4.], 2., (lit, 255), (0, 0), 0., false);
             }
             if a.focus == SLIDER || a.sliding || a.hot == SLIDER {
                 px.card(
-                    [x - 13., 190., 26., 26.],
+                    [x - 13., 164., 26., 26.],
                     13.,
                     (lit, 35),
                     (lit, if a.focus == SLIDER { 120 } else { 50 }),
@@ -927,14 +1108,14 @@ pub unsafe fn render(
                 );
             }
             px.card(
-                [x - 9., 194., 18., 18.],
+                [x - 9., 168., 18., 18.],
                 9.,
                 (0xffffff, 255),
                 (0, 50),
                 0.,
                 false,
             );
-            px.card([x - 5., 198., 10., 10.], 5., (lit, 256), (0, 0), 0., false);
+            px.card([x - 5., 172., 10., 10.], 5., (lit, 256), (0, 0), 0., false);
         }
     }
     if f.glow > 0.01 && !matches!(f.target, 31 | SLIDER) && f.rect[2] > 1. {
@@ -963,7 +1144,7 @@ pub unsafe fn render(
         };
         let row = b[2] >= 160.;
         let k = f.glow;
-        let alpha = if a.page == 2 && matches!(id, 45 | 48) {
+        let alpha = if a.page == 2 && matches!(id, 45 | 48 | update::DAILY | update::CHECK) {
             if light {
                 26.
             } else {
@@ -975,7 +1156,7 @@ pub unsafe fn render(
             (if row { 52. } else { 110. }) * if light { 0.70 } else { 1. }
         };
         let r = radius(id).min(b[3] / 2.);
-        let border = if a.page == 2 && matches!(id, 45 | 48) {
+        let border = if a.page == 2 && matches!(id, 45 | 48 | update::DAILY | update::CHECK) {
             74.
         } else if row {
             110.
@@ -987,7 +1168,7 @@ pub unsafe fn render(
             r,
             (if primary { on_accent } else { glow }, (alpha * k) as u32),
             (rim, (border * k) as u32),
-            if a.page == 2 && matches!(id, 45 | 48) {
+            if a.page == 2 && matches!(id, 45 | 48 | update::DAILY | update::CHECK) {
                 0.
             } else if row {
                 k * 0.42
@@ -1022,11 +1203,25 @@ pub unsafe fn render(
         1
     }];
     if a.page == 3 {
+        if a.offer.is_some() {
+            px.symbol(
+                update::GET,
+                29.,
+                173.,
+                0.94,
+                ink(update::CHECK),
+                active(update::CHECK),
+            );
+        }
         for i in 0..4 {
             px.symbol(
                 51 + i,
                 29.,
-                if i == 3 { 188. } else { 69. + 34. * i as f32 },
+                if i == 3 {
+                    h as f32 - 26.
+                } else {
+                    69. + 34. * i as f32
+                },
                 0.92,
                 ink(51 + i),
                 active(51 + i),
@@ -1059,7 +1254,11 @@ pub unsafe fn render(
             0.94 + 0.06 * active(SHORTCUTS),
             ink(SHORTCUTS),
         );
-        for (id, y, on) in [(45, 250., neutral), (48, 315., autostart)] {
+        for (id, y, on) in [
+            (45, 217., neutral),
+            (48, 275., autostart),
+            (update::DAILY, 317., updates.daily),
+        ] {
             let v = if f.turning == id { f.switch } else { 1. };
             let pos = if on { v } else { 1. - v };
             px.card(
@@ -1094,7 +1293,6 @@ pub unsafe fn render(
             ink(46),
         );
     } else if a.page == 0 {
-        px.symbol(53, 128., 29., 0.96, ink(2), active(2));
         for (id, x) in [(1, 168.), (8, 208.), (30, 248.)] {
             px.symbol(id, x, 29., 1. + 0.052 * active(id), ink(id), active(id))
         }
@@ -1129,9 +1327,9 @@ pub unsafe fn render(
         match a.hot {
             30 => Some(("New", "Ctrl+N")),
             31 => Some(("Copy", "Ctrl+C")),
-            8 => Some(("Pop out", "Ctrl+P")),
+            8 => Some(("Float result", "Ctrl+P")),
             1 => Some(("History", "")),
-            2 => Some(("Settings", "")),
+
             _ => None,
         }
     } else {
@@ -1144,7 +1342,7 @@ pub unsafe fn render(
         let lift = ((1. - f.hint) * 3.).round() as i32;
         c.label(
             name,
-            (48, if key.is_empty() { 29 } else { 21 } + lift, 63),
+            (48, if key.is_empty() { 29 } else { 21 } + lift, 98),
             13,
             true,
             mix(backdrop, t.text, alpha),
@@ -1152,7 +1350,7 @@ pub unsafe fn render(
         );
         c.label(
             key,
-            (48, 37 + lift, 63),
+            (48, 37 + lift, 98),
             12,
             false,
             mix(backdrop, t.muted, alpha),
@@ -1179,7 +1377,7 @@ pub unsafe fn render(
             c.label(key, (180, y, 114), 13, true, t.muted, DT_RIGHT);
         }
         c.label(
-            "Use parentheses to group terms.",
+            "Settings   Ctrl+,     ·     Drag corners to resize",
             (16, 436, 288),
             13,
             false,
@@ -1200,22 +1398,34 @@ pub unsafe fn render(
         {
             c.label(
                 s,
-                (50, if i == 3 { 188 } else { 69 + i as i32 * 34 }, 200),
+                (50, if i == 3 { h - 26 } else { 69 + i as i32 * 34 }, 200),
                 13,
                 false,
                 t.text,
                 0,
             )
         }
+        if let Some(v) = a.offer {
+            c.label("Update available", (50, 173, 164), 13, true, t.text, 0);
+            c.label(
+                &format!("v{v}"),
+                (216, 173, 77),
+                12,
+                false,
+                t.muted,
+                DT_RIGHT,
+            );
+        }
+        c.label("Ctrl+,", (223, 137, 70), 12, false, t.muted, DT_RIGHT);
         c.label("Ctrl+N", (223, 103, 70), 12, false, t.muted, DT_RIGHT);
         return;
     }
     if a.page == 2 {
-        c.label("Theme", (26, 86, 150), 13, true, t.text, 0);
+        c.label("Theme", (26, 78, 150), 13, true, t.text, 0);
         if a.hot == SHORTCUTS || a.focus == SHORTCUTS {
             c.label(
                 "Shortcuts   F1",
-                (180, 86, 112),
+                (180, 78, 112),
                 12,
                 false,
                 t.muted,
@@ -1225,53 +1435,70 @@ pub unsafe fn render(
         for (i, name) in THEMES.iter().enumerate() {
             c.label(
                 name,
-                (22 + i as i32 * 69, 124, 68),
+                (22 + i as i32 * 69, 110, 68),
                 13,
                 i == theme,
                 if i == theme { on_accent } else { t.text },
                 DT_CENTER,
             )
         }
-        c.label("Transparency", (26, 173, 190), 13, false, t.text, 0);
+        c.label("Transparency", (26, 152, 190), 13, false, t.text, 0);
         c.label(
             &format!("{strength}%"),
-            (220, 173, 72),
+            (220, 152, 72),
             13,
             true,
             t.muted,
             DT_RIGHT,
         );
-        c.label("Monochrome", (26, 250, 206), 13, false, t.text, 0);
+        c.label("Monochrome", (26, 217, 206), 13, false, t.text, 0);
         c.label(
             if a.failed {
                 "Startup change failed"
             } else {
                 "Start with Windows"
             },
-            (26, 315, 210),
+            (26, 275, 210),
             13,
             false,
             if a.failed { error } else { t.text },
             0,
         );
         c.label(
-            if a.focus == SLIDER {
-                "←   Adjust by 5%   →"
-            } else if strength == 0 {
-                "Solid background"
-            } else if a.glass.data.is_empty() {
-                "Live transparency without blur"
-            } else if theme == 3 {
-                "OLED uses a denser tint"
-            } else {
-                "Frosted glass"
-            },
-            (22, 372, 276),
-            12,
+            "Check daily for updates",
+            (26, 317, 220),
+            13,
             false,
-            t.muted,
-            DT_CENTER,
+            t.text,
+            0,
         );
+        let ready = updates.available.is_some() && !updates.failed;
+        px.symbol(
+            if ready { update::GET } else { update::CHECK },
+            39.,
+            380.,
+            1.,
+            ink(update::CHECK),
+            active(update::CHECK),
+        );
+        px.icon(history::NEXT, 278., 380., 0.8, t.muted);
+        c.label(
+            if updates.installing {
+                "Updating…"
+            } else if updates.busy {
+                "Checking…"
+            } else if ready {
+                "Update available"
+            } else {
+                "Check for updates"
+            },
+            (60, 370, 204),
+            13,
+            true,
+            t.text,
+            0,
+        );
+        c.label(&updates.subtitle(), (60, 389, 210), 12, false, t.muted, 0);
         c.label(
             concat!("v", env!("CARGO_PKG_VERSION")),
             (20, 444, 80),

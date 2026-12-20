@@ -22,6 +22,10 @@ unsafe fn frame(name: &str, p: &Panel, icons: [HICON; 3], theme: usize, time: f6
         strength,
         neutral: name == "mono",
         autostart: false,
+        updates: update::Status {
+            daily: true,
+            ..Default::default()
+        },
     };
     ui::render(
         canvas.source.dc,
@@ -93,13 +97,7 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     ));
     frame("longpill", &pill, icons, 2, 500.);
     pill.motion = Default::default();
-    for (id, name) in [
-        (1, "clock"),
-        (30, "new"),
-        (8, "pop"),
-        (31, "copy"),
-        (2, "gear"),
-    ] {
+    for (id, name) in [(1, "clock"), (30, "new"), (8, "pop"), (31, "copy")] {
         p.hot = id;
         p.motion.hover(id, ui::bounds(id, 0, false), 0.);
         p.motion.hint = Some(450.);
@@ -137,6 +135,17 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     p.motion = Default::default();
     p.motion.hover(52, ui::bounds(52, 3, false), 0.);
     frame("menu", &p, icons, 2, 500.);
+    p.motion = Default::default();
+    p.offer = update::Version::parse("0.8.0");
+    frame("menu-update", &p, icons, 2, 500.);
+    p.page = 5;
+    p.notes = vec![
+        "Improved keyboard navigation".into(),
+        "Smoother animation for results".into(),
+        "Better layout on small screens".into(),
+    ];
+    frame("offer", &p, icons, 2, 500.);
+    p.offer = None;
     p.page = 0;
     p.motion = Default::default();
     p.expr = "18/(3-3)".into();

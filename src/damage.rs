@@ -159,6 +159,7 @@ fn matches_full_frames() {
                 strength,
                 neutral: theme == 3,
                 autostart: false,
+                updates: Default::default(),
             };
             let mut partial = 0;
             for frame in 0..44 {

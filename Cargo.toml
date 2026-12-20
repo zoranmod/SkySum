@@ -1,15 +1,22 @@
 [package]
 name = "Skysum"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "A compact Windows tray calculator with floating results"
+repository = "https://github.com/zoranmod/SkySum"
 publish = false
+
+[dependencies]
+ed25519-dalek = { version = "2.2", default-features = false }
+sha2 = "0.10"
+serde_json = "1"
 
 [dependencies.windows-sys]
 version = "0.59"
 features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_Security_Cryptography",
     "Win32_System_SystemInformation",

@@ -13,6 +13,7 @@ mod motion;
 mod paste;
 mod resample;
 mod ui;
+mod update;
 use calc::*;
 use damage::{Rows, Scratch};
 use motion::now;
@@ -102,6 +103,8 @@ const NOTICE: usize = 16;
 const REFLOW: usize = 17;
 #[derive(Default)]
 struct App {
+    updates: update::Manager,
+    zoom: i32,
     scratch: Option<Scratch>,
     main: HWND,
     menu: HWND,
@@ -120,6 +123,9 @@ struct App {
 }
 #[derive(Default)]
 struct Panel {
+    offer: Option<update::Version>,
+    notes: Vec<String>,
+    resize: Option<Resize>,
     expr: String,
     done: bool,
     edits: edit::Edits,
@@ -150,7 +156,7 @@ impl Panel {
         if self.pair.is_some() {
             (PW, PH)
         } else if self.page == 3 {
-            (W, 214)
+            (W, if self.offer.is_some() { 252 } else { 214 })
         } else {
             (W, H)
         }
@@ -333,6 +339,7 @@ unsafe fn refresh(h: HWND) {
     InvalidateRect(h, null_mut(), 0);
 }
 unsafe fn finish(h: HWND) {
+    update::cancel_prompt(h);
     Scratch::discard(h);
     KillTimer(h, COPIED);
     KillTimer(h, NOTICE);
@@ -445,6 +452,116 @@ fn best_position(request: RECT, work: RECT, g: i32, pill: bool, occupied: &[RECT
 }
 // Work area, scaling or monitor changes must never strand a window on a
 // disconnected display. Leave manually positioned visible panels in place.
+fn scaled(w: i32, ht: i32, d: i32, work: RECT) -> (i32, i32) {
+    let (width, height) = (w * d / 96, ht * d / 96);
+    if (w, ht) != (W, H) {
+        return (width, height);
+    }
+    let z = state(|a| a.zoom.clamp(80, 180));
+    let cap = (work.right - work.left - 12).min((work.bottom - work.top - 12) * W / H);
+    let width = (width * z / 100).min(cap).max(1);
+    (width, (width * H + W / 2) / W)
+}
+#[derive(Clone, Copy)]
+struct Resize {
+    body: RECT,
+    work: RECT,
+    start: POINT,
+    left: bool,
+    top: bool,
+    dpi: i32,
+}
+impl Resize {
+    fn adjust(self, pt: POINT) -> (i32, i32, i32, i32, i32) {
+        let r = self.body;
+        let x = if self.left { r.right } else { r.left };
+        let y = if self.top { r.bottom } else { r.top };
+        let dx = (pt.x - self.start.x) * if self.left { -1 } else { 1 };
+        let dy = (pt.y - self.start.y) * if self.top { -1 } else { 1 };
+        let width = r.right - r.left + (dx * W + dy * H) * W / (W * W + H * H);
+        let mx = if self.left {
+            x - self.work.left
+        } else {
+            self.work.right - x
+        };
+        let my = if self.top {
+            y - self.work.top
+        } else {
+            self.work.bottom - y
+        };
+        let base = W * self.dpi / 96;
+        let z = ((width * 100 + base / 2) / base)
+            .clamp(80, 180)
+            .min(mx.min(my * W / H) * 100 / base)
+            .max(1);
+        let w = base * z / 100;
+        let ht = (w * H + W / 2) / W;
+        (
+            if self.left { x - w } else { x },
+            if self.top { y - ht } else { y },
+            w,
+            ht,
+            z,
+        )
+    }
+}
+unsafe fn resizing(h: HWND, msg: u32, pos: (i32, i32), rc: RECT, m: i32) -> bool {
+    let active = panel(h, |p| p.resize).flatten();
+    if active.is_none() && (GetCapture() == h || panel(h, |p| p.calculator()) != Some(true)) {
+        return false;
+    }
+    let mut pt = POINT { x: pos.0, y: pos.1 };
+    ClientToScreen(h, &mut pt);
+    let drag = if let Some(d) = active {
+        d
+    } else {
+        let (x, y) = (pos.0 - m, pos.1 - m);
+        let (w, ht) = (rc.right - 2 * m, rc.bottom - 2 * m);
+        let grip = w * 15 / W;
+        if x.min(w - x) > grip || y.min(ht - y) > grip {
+            return false;
+        }
+        let (work, dpi) = area(pt);
+        Resize {
+            body: edge::body(h),
+            work,
+            start: pt,
+            left: x < w / 2,
+            top: y < ht / 2,
+            dpi,
+        }
+    };
+    SetCursor(LoadCursorW(
+        null_mut(),
+        if drag.left == drag.top {
+            IDC_SIZENWSE
+        } else {
+            IDC_SIZENESW
+        },
+    ));
+    if msg == WM_LBUTTONDOWN {
+        panel(h, |p| p.resize = Some(drag));
+        SetCapture(h);
+    } else if active.is_some() {
+        let (x, y, w, ht, z) = drag.adjust(pt);
+        if w + 2 * m != rc.right {
+            state(|a| a.zoom = z);
+            Scratch::discard(h);
+            SetWindowPos(
+                h,
+                null_mut(),
+                x - m,
+                y - m,
+                w + 2 * m,
+                ht + 2 * m,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+            refresh(h);
+            UpdateWindow(h);
+        }
+    }
+    true
+}
 unsafe fn reflow() {
     for h in visible_panels() {
         let r = edge::body(h);
@@ -456,7 +573,8 @@ unsafe fn reflow() {
         let Some(((w, ht), pill)) = panel(h, |p| (p.size(), p.pair.is_some())) else {
             continue;
         };
-        let (w, ht, g) = (w * d / 96, ht * d / 96, 10 * d / 96);
+        let (w, ht) = scaled(w, ht, d, work);
+        let g = 10 * d / 96;
         let (x, y) = constrain(r.left, r.top, w, ht, work, 0);
         let m = edge::inset(d);
         if x != r.left || y != r.top || r.right - r.left != w || r.bottom - r.top != ht {
@@ -487,7 +605,8 @@ unsafe fn place(h: HWND, x: i32, y: i32, r: RECT, d: i32) {
     let Some(((w, ht), pill)) = panel(h, |p| (p.size(), p.pair.is_some())) else {
         return;
     };
-    let (w, ht, g) = (w * d / 96, ht * d / 96, 10 * d / 96);
+    let (w, ht) = scaled(w, ht, d, r);
+    let g = 10 * d / 96;
     let (mut x, mut y) = constrain(x, y, w, ht, r, g);
     let visible = IsWindowVisible(h) != 0;
     if !visible && state(|a| a.menu != h) && !pill && panel(h, |p| p.origin.is_none()) == Some(true)
@@ -556,7 +675,8 @@ unsafe fn above(h: HWND, pt: POINT) {
     let Some((w, ht)) = panel(h, |p| p.size()) else {
         return;
     };
-    place(h, pt.x - w * d / 192, pt.y - (ht + 10) * d / 96, r, d)
+    let (w, ht) = scaled(w, ht, d, r);
+    place(h, pt.x - w / 2, pt.y - ht - 10 * d / 96, r, d)
 }
 fn overlap_area(x: i32, y: i32, w: i32, h: i32, g: i32, o: &RECT) -> i64 {
     let dx = ((x + w + g).min(o.right) - (x - g).max(o.left)).max(0);
@@ -601,11 +721,12 @@ unsafe fn adjacent(src: HWND, h: HWND, pill: bool) {
         x: (b.left + b.right) / 2,
         y: (b.top + b.bottom) / 2,
     });
-    let (w, ht, g) = (
-        if pill { PW } else { W } * d / 96,
-        if pill { PH } else { H } * d / 96,
-        10 * d / 96,
-    );
+    let (w, ht) = if pill {
+        scaled(PW, PH, d, r)
+    } else {
+        scaled(W, H, d, r)
+    };
+    let g = 10 * d / 96;
     let occupied = occupied_except(h);
     let (x, y) = slot(b, r, w, ht, g, pill, &occupied);
     place(h, x, y, r, d)
@@ -727,6 +848,9 @@ unsafe fn pop(h: HWND) {
     }
 }
 unsafe fn page(h: HWND, n: i32) {
+    if n != 2 {
+        update::cancel_prompt(h);
+    }
     KillTimer(h, TIP);
     panel(h, |p| {
         if n == 1 {
@@ -791,6 +915,10 @@ unsafe fn action(h: HWND, id: i32) {
         history::handle(h, id);
         return;
     }
+    if view == 5 {
+        update::action(h, if id == 3 { update::LATER } else { id });
+        return;
+    }
     if id == 3 {
         if view == 4 {
             let prev = panel(h, |p| p.return_page).unwrap_or(0);
@@ -831,8 +959,15 @@ unsafe fn action(h: HWND, id: i32) {
         return;
     }
     if view == 3 {
+        let version = panel(h, |p| p.offer).flatten();
         finish(menu);
         match id {
+            update::CHECK => {
+                if let Some(v) = version {
+                    update::offer(main, v);
+                    above(main, icon_point(main));
+                }
+            }
             51 | 53 => {
                 page(main, if id == 51 { 0 } else { 2 });
                 above(main, icon_point(main))
@@ -849,8 +984,9 @@ unsafe fn action(h: HWND, id: i32) {
         return;
     }
     match id {
+        update::DAILY | update::CHECK if view == 2 => update::action(h, id),
         SHORTCUTS => page(h, 4),
-        1 | 2 => page(h, id),
+        1 => page(h, id),
         8 => pop(h),
         10..=29 => {
             panel(h, |p| {
@@ -926,6 +1062,7 @@ unsafe fn paint(h: HWND) {
                     strength: a.strength,
                     neutral: a.neutral,
                     autostart: a.start,
+                    updates: a.updates.status,
                 };
                 let active = Rows::current(p, &pose);
                 let dirty = active.including(canvas.previous);
@@ -963,6 +1100,12 @@ unsafe fn tray_event(h: HWND, w: WPARAM, l: LPARAM) {
     }
     match code {
         WM_CONTEXTMENU | WM_RBUTTONUP if !modern || code == WM_CONTEXTMENU => {
+            let available = state(|a| a.updates.status.available);
+            panel(menu, |p| {
+                p.offer = available;
+                p.focus = 0;
+                p.hot = -1;
+            });
             above(menu, pt);
         }
         WM_MBUTTONUP => {
@@ -1001,6 +1144,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_PAINT => paint(h),
         WM_ERASEBKGND => return 1,
         WM_TIMER if w == ANIMATE => tick(h),
+        WM_TIMER if w == update::WAKE && h == main => update::wake(),
+        WM_TIMER if w == update::POLL && h == main => update::poll(),
+        WM_POWERBROADCAST if h == main && w == PBT_APMRESUMEAUTOMATIC as usize => {
+            update::schedule();
+            return 1;
+        }
         WM_TIMER if w == history::FORGET && h == main => history::forget(h),
         WM_TIMER if w == RETRY => {
             KillTimer(h, RETRY);
@@ -1051,7 +1200,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 let r = *(l as *const RECT);
                 if let Some((width, height)) = panel(h, |p| p.size()) {
                     let d = (w & 65535) as i32;
-                    let (width, height) = (width * d / 96, height * d / 96);
+                    let (work, _) = area(POINT {
+                        x: r.left,
+                        y: r.top,
+                    });
+                    let (width, height) = scaled(width, height, d, work);
                     let m = edge::inset(d);
                     panel(h, |p| p.margin = m);
                     SetWindowPos(
@@ -1109,6 +1262,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         LAUNCH if h == main => launch(h),
         WM_CLOSE => hide(h),
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            if panel(h, |p| p.resize.take()).flatten().is_some() {
+                if GetCapture() == h {
+                    ReleaseCapture();
+                }
+                if !state(|a| a.testing) {
+                    save_pref("Zoom", state(|a| a.zoom as u32));
+                }
+                update_backdrop(h);
+                return 0;
+            }
             if panel(h, |p| p.drag_start.take()).flatten().is_some() {
                 if msg == WM_LBUTTONUP && GetCapture() == h {
                     ReleaseCapture();
@@ -1136,6 +1299,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             GetClientRect(h, &mut rc);
             let m = panel(h, |p| p.margin).unwrap_or(0);
             let pos = (l as i16 as i32, (l >> 16) as i16 as i32);
+            if resizing(h, msg, pos, rc, m) {
+                return 0;
+            }
             if msg == WM_MOUSEMOVE {
                 if let Some((x, y)) = panel(h, |p| p.drag_start).flatten() {
                     if (x - pos.0).abs().max((y - pos.1).abs()) >= (m / 6).max(3) {
@@ -1192,9 +1358,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                         p.motion.hover(id, ui::control_rect(p, id), now())
                     });
                     KillTimer(h, TIP);
-                    if matches!(id, 30 | 31 | 1 | 2 | 8)
-                        && panel(h, |p| p.calculator()) == Some(true)
-                    {
+                    if matches!(id, 30 | 31 | 1 | 8) && panel(h, |p| p.calculator()) == Some(true) {
                         SetTimer(h, TIP, 430, None);
                     }
                     refresh(h);
@@ -1283,9 +1447,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         WM_PASTE => paste_into(h),
         WM_KEYDOWN
+            if w == VK_OEM_COMMA as usize
+                && GetKeyState(17) < 0
+                && l & (1 << 30) == 0
+                && panel(h, |p| p.calculator()) == Some(true) =>
+        {
+            page(h, 2)
+        }
+        WM_KEYDOWN
             if w == 112
                 && panel(h, |p| {
-                    p.pair.is_none() && p.page != 3 && !(p.page == 1 && p.book.confirm)
+                    p.pair.is_none() && !matches!(p.page, 3 | 5) && !(p.page == 1 && p.book.confirm)
                 }) == Some(true) =>
         {
             if l & (1 << 30) == 0 {
@@ -1455,11 +1627,23 @@ fn main() {
             a.strength = reg(PREF, "Transparency").unwrap_or(65).min(100);
             a.neutral = reg(PREF, "Neutral") == Some(1);
             a.start = startup(None);
+            if !testing {
+                a.updates = update::Manager::load()
+            }
             a.taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
+            a.zoom = if testing {
+                100
+            } else {
+                reg(PREF, "Zoom").unwrap_or(100).clamp(80, 180) as i32
+            };
             a.testing = testing
         });
         drop(startup_lock);
         tray(NIM_ADD);
+        update::schedule();
+        if arg == "--updated" && state(|a| a.modern) {
+            SetPropW(h, windows_sys::w!("SkysumReady"), h);
+        }
         if arg != "--tray" && arg != "--idle-test" {
             launch(h)
         }
@@ -1483,6 +1667,12 @@ fn main() {
             assert_eq!(panel(second, |p| p.page), Some(4));
             SendMessageW(second, WM_KEYDOWN, 27, 0);
             assert_eq!(panel(second, |p| p.page), Some(0));
+            update::offer(second, update::Version::parse("0.8.0").unwrap());
+            assert_eq!(panel(second, |p| p.page), Some(5));
+            action(second, update::DAILY);
+            action(second, 3);
+            assert_eq!(panel(second, |p| p.page), Some(2));
+            action(second, 3);
             // Exercise the shared archive in memory only, including the
             // confirmation and recovery paths, without touching user data.
             action(second, 1);
@@ -1596,7 +1786,7 @@ fn recall_results_and_history() {
         assert_eq!(ui::hit(&p, 280, 120 + row * 67), 80 + row);
     }
     p.page = 2;
-    assert_eq!(ui::hit(&p, 160, 203), SLIDER);
+    assert_eq!(ui::hit(&p, 160, 177), SLIDER);
     assert!(!ui::controls(&p).contains(&44));
     for percent in 0..=100 {
         assert_eq!(slider(34 + (percent * 252 + 50) / 100), percent as u32);
@@ -1670,4 +1860,57 @@ fn typed_and_floating_results_round_trip() {
     }
     assert_eq!(calc.copy_text(false), Err(Problem::DivideByZero));
     assert_eq!(pill.copy_text(false).unwrap(), "1215,5");
+}
+
+#[test]
+fn resizing_keeps_opposite_corner_and_aspect() {
+    let r = RECT {
+        left: 500,
+        top: 500,
+        right: 820,
+        bottom: 970,
+    };
+    for left in [true, false] {
+        for top in [true, false] {
+            let drag = Resize {
+                body: r,
+                work: RECT {
+                    left: 0,
+                    top: 0,
+                    right: 1600,
+                    bottom: 1600,
+                },
+                start: POINT { x: 0, y: 0 },
+                left,
+                top,
+                dpi: 96,
+            };
+            for (change, z) in [(-300, 80), (0, 100), (32, 110), (400, 180)] {
+                let (x, y, w, h, zoom) = drag.adjust(POINT {
+                    x: if left { -change } else { change },
+                    y: change * H / W * if top { -1 } else { 1 },
+                });
+                assert_eq!(zoom, z);
+                assert_eq!(if left { x + w } else { x }, if left { 820 } else { 500 });
+                assert_eq!(if top { y + h } else { y }, if top { 970 } else { 500 });
+                assert!((w * H - h * W).abs() <= W / 2);
+            }
+        }
+    }
+}
+#[test]
+fn toolbar_and_update_targets() {
+    let mut p = Panel::default();
+    assert_eq!(ui::hit(&p, 128, 29), 0);
+    for page in [0, 2, 3, 5, 3] {
+        p.page = page;
+        if page == 5 {
+            p.offer = update::Version::parse("1.0.0")
+        }
+        for &id in ui::controls(&p) {
+            let [x, y, w, h] = ui::control_rect(&p, id).map(|v| v as i32);
+            assert!(x + w <= W && y + h <= p.size().1);
+            assert_eq!(ui::hit(&p, x + w / 2, y + h / 2), id)
+        }
+    }
 }
