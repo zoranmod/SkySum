@@ -7,6 +7,7 @@ mod edit;
 #[cfg(feature = "film")]
 mod film;
 mod glass;
+mod history;
 mod instance;
 mod motion;
 mod paste;
@@ -127,7 +128,8 @@ struct Panel {
     sliding: bool,
     drag_start: Option<(i32, i32)>,
     copied: bool,
-    history: Vec<(String, String)>,
+    history: history::History,
+    book: history::View,
     page: i32,
     failed: bool,
     scroll: usize,
@@ -292,7 +294,12 @@ unsafe fn icon_point(h: HWND) -> POINT {
         y: r.bottom,
     }
 }
-unsafe fn window(name: &str, p: Panel) -> HWND {
+unsafe fn window(name: &str, mut p: Panel) -> HWND {
+    if p.calculator() {
+        if let Some(shared) = state(|a| a.panels.get(&a.main).map(|p| p.history.clone())) {
+            p.history = shared;
+        }
+    }
     let h = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
         wide("SkysumPanel").as_ptr(),
@@ -707,6 +714,7 @@ unsafe fn pop(h: HWND) {
     let Some(pair) = panel(h, |p| p.save()).flatten() else {
         return;
     };
+    history::changed();
     let ph = window(
         "Result",
         Panel {
@@ -721,6 +729,9 @@ unsafe fn pop(h: HWND) {
 unsafe fn page(h: HWND, n: i32) {
     KillTimer(h, TIP);
     panel(h, |p| {
+        if n == 1 {
+            p.book = history::View::default();
+        }
         if n == 4 {
             p.return_page = p.page;
         }
@@ -776,11 +787,15 @@ unsafe fn action(h: HWND, id: i32) {
     let Some((view, pair)) = panel(h, |p| (p.page, p.pair.clone())) else {
         return;
     };
+    if view == 1 {
+        history::handle(h, id);
+        return;
+    }
     if id == 3 {
         if view == 4 {
             let prev = panel(h, |p| p.return_page).unwrap_or(0);
             page(h, prev)
-        } else if view == 1 || view == 2 {
+        } else if view == 2 {
             page(h, 0)
         } else {
             hide(h)
@@ -841,16 +856,15 @@ unsafe fn action(h: HWND, id: i32) {
             panel(h, |p| {
                 p.input(BUTTON_CHARS.as_bytes()[(id - 10) as usize] as char)
             });
+            if id == 29 {
+                history::changed()
+            }
         }
         30 => {
             extra(h);
         }
         31 => {
             copy(h, false);
-        }
-        40..=45 if view == 1 => {
-            page(h, 0);
-            panel(h, |p| p.recall((id - 40) as usize));
         }
         40..=43 if view == 2 => {
             let n = (id - 40) as u32;
@@ -987,6 +1001,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_PAINT => paint(h),
         WM_ERASEBKGND => return 1,
         WM_TIMER if w == ANIMATE => tick(h),
+        WM_TIMER if w == history::FORGET && h == main => history::forget(h),
         WM_TIMER if w == RETRY => {
             KillTimer(h, RETRY);
             tray(NIM_ADD)
@@ -1174,8 +1189,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                             p.motion.expand(true, now());
                         }
                         p.motion.hint = None;
-                        p.motion
-                            .hover(id, ui::bounds(id, p.page, p.pair.is_some()), now())
+                        p.motion.hover(id, ui::control_rect(p, id), now())
                     });
                     KillTimer(h, TIP);
                     if matches!(id, 30 | 31 | 1 | 2 | 8)
@@ -1268,7 +1282,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             refresh(h);
         }
         WM_PASTE => paste_into(h),
-        WM_KEYDOWN if w == 112 && panel(h, |p| p.pair.is_none() && p.page != 3) == Some(true) => {
+        WM_KEYDOWN
+            if w == 112
+                && panel(h, |p| {
+                    p.pair.is_none() && p.page != 3 && !(p.page == 1 && p.book.confirm)
+                }) == Some(true) =>
+        {
             if l & (1 << 30) == 0 {
                 if panel(h, |p| p.page) == Some(4) {
                     action(h, 3)
@@ -1287,6 +1306,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             refresh(h);
         }
         WM_KEYDOWN if w == 27 && l & (1 << 30) == 0 => action(h, 3),
+        WM_KEYDOWN if (33..=40).contains(&w) && panel(h, |p| p.page) == Some(1) => {
+            history::navigate(h, w)
+        }
+        WM_MOUSEWHEEL if panel(h, |p| p.page) == Some(1) => history::wheel(h, (w >> 16) as i16),
         WM_KEYDOWN if w == 78 && GetKeyState(17) < 0 && l & (1 << 30) == 0 => {
             extra(state(|a| a.last));
         }
@@ -1359,6 +1382,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 _ => return 0,
             };
             panel(h, |p| p.input(k));
+            if k == '=' {
+                history::changed()
+            }
             refresh(h)
         }
         _ if h == main && msg != 0 && msg == state(|a| a.taskbar) => tray(NIM_ADD),
@@ -1403,7 +1429,12 @@ fn main() {
         wc.hIcon = icons[0];
         wc.style = 0;
         RegisterClassW(&wc);
-        let h = window("Skysum", Panel::default());
+        let testing = matches!(arg.as_str(), "--smoke" | "--idle-test");
+        let mut primary = Panel::default();
+        if !testing {
+            primary.history = history::History::open(reg(PREF, "OldestFirst") == Some(1));
+        }
+        let h = window("Skysum", primary);
         if h.is_null() {
             return;
         }
@@ -1425,7 +1456,7 @@ fn main() {
             a.neutral = reg(PREF, "Neutral") == Some(1);
             a.start = startup(None);
             a.taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
-            a.testing = matches!(arg.as_str(), "--smoke" | "--idle-test")
+            a.testing = testing
         });
         drop(startup_lock);
         tray(NIM_ADD);
@@ -1452,6 +1483,26 @@ fn main() {
             assert_eq!(panel(second, |p| p.page), Some(4));
             SendMessageW(second, WM_KEYDOWN, 27, 0);
             assert_eq!(panel(second, |p| p.page), Some(0));
+            // Exercise the shared archive in memory only, including the
+            // confirmation and recovery paths, without touching user data.
+            action(second, 1);
+            assert_eq!(panel(second, |p| p.history.read().count(0)), Some(2));
+            action(second, history::SORT);
+            action(second, history::ROW);
+            assert_eq!(
+                panel(second, |p| number(p.result().unwrap())).as_deref(),
+                Some("1215.5")
+            );
+            action(second, 1);
+            action(second, history::CLEAR);
+            action(second, 3);
+            assert_eq!(panel(second, |p| p.page), Some(1));
+            action(second, history::CLEAR);
+            action(second, history::CONFIRM);
+            assert_eq!(panel(h, |p| p.history.read().empty()), Some(true));
+            action(second, history::UNDO);
+            assert_eq!(panel(h, |p| p.history.read().count(0)), Some(2));
+            action(second, 3);
             assert_eq!(
                 state(|a| a.panels.values().filter(|p| p.pair.is_some()).count()),
                 2
@@ -1538,10 +1589,11 @@ fn recall_results_and_history() {
         p.key(k);
         p.key('=');
     }
-    assert_eq!(p.history.len(), 6);
+    assert_eq!(p.history.len(), 8);
     p.page = 1;
-    for row in 0..6 {
-        assert_eq!(ui::hit(&p, 160, 130 + row * 60), 40 + row);
+    for row in 0..4 {
+        assert_eq!(ui::hit(&p, 160, 120 + row * 67), 40 + row);
+        assert_eq!(ui::hit(&p, 280, 120 + row * 67), 80 + row);
     }
     p.page = 2;
     assert_eq!(ui::hit(&p, 160, 203), SLIDER);

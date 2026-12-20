@@ -174,15 +174,13 @@ impl Panel {
         self.done = true;
         self.changed(prev);
         let pair = (self.expr.clone(), n);
-        self.history.retain(|p| p != &pair);
-        self.history.insert(0, pair.clone());
-        self.history.truncate(6);
+        self.history.record(&pair.0, &pair.1);
         Some(pair)
     }
     pub fn recall(&mut self, i: usize) {
-        if let Some((expr, _)) = self.history.get(i) {
+        if let Some(expr) = self.history.expression(i) {
             let prev = self.snapshot();
-            self.expr = expr.clone();
+            self.expr = expr;
             self.done = true;
             self.changed(prev);
             self.reset_feedback();
@@ -477,7 +475,7 @@ fn bounded_edit_sequences() {
         assert!(p.expr.len() + open_groups(&p.expr) <= MAX_EXPR);
         assert!(open_groups(&p.expr) <= MAX_DEPTH);
         assert!(p.edits.back.len() + p.edits.forward.len() <= STEPS);
-        assert!(p.history.len() <= 6);
+        assert!(p.history.len() <= history::LIMIT);
         if let Ok(n) = p.result() {
             assert_eq!(evaluate(&number(n)), Ok(n));
         }

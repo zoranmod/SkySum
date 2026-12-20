@@ -1,4 +1,5 @@
 use super::*;
+mod history_view;
 #[derive(Clone, Copy)]
 struct Palette {
     bg: u32,
@@ -111,7 +112,7 @@ impl Canvas {
 }
 
 use motion::Box4;
-pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
+pub fn bounds(id: i32, _page: i32, pill: bool) -> Box4 {
     let b = match id {
         _ if pill => [0; 4],
         1 => [151, 12, 34, 34],
@@ -120,7 +121,6 @@ pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
         3 => [271, 12, 34, 34],
         31 => [16, 89, 288, 54],
         10..=29 => [16 + (id - 10) % 4 * 74, 160 + (id - 10) / 4 * 60, 66, 52],
-        40..=45 if page == 1 => [16, 104 + (id - 40) * 60, 288, 54],
         2 => [112, 12, 32, 34],
         40..=43 => [22 + (id - 40) * 69, 108, 68, 32],
         SLIDER => [22, 187, 276, 32],
@@ -134,6 +134,13 @@ pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
     };
     b.map(|v| v as f32)
 }
+pub fn control_rect(a: &Panel, id: i32) -> Box4 {
+    if a.page == 1 {
+        history::bounds(a, id)
+    } else {
+        bounds(id, a.page, a.pair.is_some())
+    }
+}
 pub fn controls(a: &Panel) -> &'static [i32] {
     if a.pair.is_some() {
         return &[31, 9, 3];
@@ -143,7 +150,7 @@ pub fn controls(a: &Panel) -> &'static [i32] {
             2, 1, 8, 30, 3, 31, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
             27, 28, 29,
         ],
-        1 => &[3, 40, 41, 42, 43, 44, 45][..=a.history.len().min(6)],
+        1 => history::controls(a),
         2 => &[40, 41, 42, 43, SLIDER, 45, 48, SHORTCUTS, 49, 46, 3],
         4 => &[3],
         _ => &[51, 52, 53, 54, 3],
@@ -165,13 +172,13 @@ pub fn hit(a: &Panel, x: i32, y: i32) -> i32 {
         return 9;
     }
     for &id in controls(a) {
-        let [l, t, w, h] = bounds(id, a.page, pill).map(|v| v as i32);
+        let [l, t, w, h] = control_rect(a, id).map(|v| v as i32);
         let pad = if matches!(id, 1 | 3 | 8 | 30) { 2 } else { 0 };
         if (l - pad..l + w + pad).contains(&x) && (t - pad..t + h + pad).contains(&y) {
             return id;
         }
     }
-    if y < 50 {
+    if y < 50 && !(a.page == 1 && a.book.confirm) {
         0
     } else {
         -1
@@ -422,7 +429,6 @@ impl Raster<'_> {
         };
         let rotation = match id {
             53 => 0.40,
-            1 => -0.22,
             30 | 52 => 0.085,
             _ => 0.,
         } * anim;
@@ -446,17 +452,38 @@ impl Raster<'_> {
                 |x: f32, y: f32, r: f32| line(x - r, y, x + r, y).min(line(x, y - r, x, y + r));
             match id {
                 1 => {
-                    let ring = if u < 0. && v > -2.75 && v < 3.15 {
-                        100.
-                    } else {
-                        arc(0.3, 0., 7.9)
-                    };
-                    ring.min(arc(-6.945, 3.15, 0.))
-                        .min(line(-7.45, -7.6, -7.45, -2.65))
-                        .min(line(-7.45, -2.65, -2.65, -2.65))
-                        .min(line(0.3, -4.0, 0.3, 0.))
-                        .min(line(0.3, 0., 3.25, 1.95))
+                    let (s, c) = (anim * 0.9).sin_cos();
+                    line(-9., -7.5, 3., -7.5)
+                        .min(line(-9., -2., -5., -2.))
+                        .min(line(-9., 3.8, -6.5, 3.8))
+                        .min(arc(3., 2.3, 6.25))
+                        .min(line(3., 2.3, 3. + 3.35 * s, 2.3 - 3.35 * c))
+                        .min(line(3., 2.3, 5.4, 3.8))
                 }
+                history::SORT | 67 => {
+                    let dir = if id == 67 { -1. } else { 1. };
+                    line(-9., -6. * dir, 1., -6. * dir)
+                        .min(line(-9., -dir, -2., -dir))
+                        .min(line(-9., 4. * dir, -5., 4. * dir))
+                        .min(line(6., -7. * dir, 6., 8. * dir))
+                        .min(line(2., 4. * dir, 6., 8. * dir))
+                        .min(line(6., 8. * dir, 10., 4. * dir))
+                }
+                history::CLEAR => {
+                    let y = -5. - anim;
+                    line(-8., y, 8., y)
+                        .min(line(-2.5, y - 3., 2.5, y - 3.))
+                        .min(line(-2.5, y - 3., -3., y))
+                        .min(line(2.5, y - 3., 3., y))
+                        .min(line(-6., -4., -5., 7.))
+                        .min(line(6., -4., 5., 7.))
+                        .min(line(-5., 7., -4., 8.))
+                        .min(line(5., 7., 4., 8.))
+                        .min(line(-4., 8., 4., 8.))
+                        .min(line(-2., -1.5, -1.7, 4.5))
+                        .min(line(2., -1.5, 1.7, 4.5))
+                }
+                history::NEXT => line(-2., -6., 4., 0.).min(line(4., 0., -2., 6.)),
                 SHORTCUTS => {
                     let row = if u.abs() < 6.2 && v < 1. {
                         let x = (u / 3.).round().clamp(-2., 2.) * 3.;
@@ -721,9 +748,13 @@ pub unsafe fn render(
         );
         return;
     }
+    if a.page == 1 {
+        history_view::draw(&mut px, &c, a, t, light, f);
+        return;
+    }
     let bounds = |id| bounds(id, a.page, pill);
     let active = |id| if f.target == id { f.icon } else { 0. };
-    let danger = |id| matches!(id, 49 | 54) || id == 3 && !matches!(a.page, 1 | 2 | 4);
+    let danger = |id| matches!(id, 49 | 54) || id == 3 && !matches!(a.page, 2 | 4);
     let ink = |id| {
         if f.target != id {
             return t.muted;
@@ -738,7 +769,6 @@ pub unsafe fn render(
         mix(t.muted, active, (f.glow * 256.) as u32)
     };
     let radius = |id| match (a.page, id) {
-        (1, 40..=45) => 12.,
         (2, 40..=43) => 9.,
         (2, 45 | 48) => 8.,
         (2, SLIDER | 46 | 49) | (3, 51..=54) | (_, 10..=29) => 10.,
@@ -905,24 +935,6 @@ pub unsafe fn render(
                 false,
             );
             px.card([x - 5., 198., 10., 10.], 5., (lit, 256), (0, 0), 0., false);
-        }
-    } else if !pill && a.page == 1 {
-        for id in controls(a)
-            .iter()
-            .copied()
-            .filter(|id| (40..=48).contains(id))
-        {
-            px.card(
-                bounds(id),
-                radius(id),
-                (
-                    if light { t.surface } else { t.text },
-                    if light { 147 } else { 16 },
-                ),
-                (t.text, 17),
-                0.,
-                false,
-            )
         }
     }
     if f.glow > 0.01 && !matches!(f.target, 31 | SLIDER) && f.rect[2] > 1. {
@@ -1149,7 +1161,6 @@ pub unsafe fn render(
     } else {
         c.label(
             match a.page {
-                1 => "History",
                 2 => "Settings",
                 4 => "Shortcuts",
                 _ => "Skysum",
@@ -1271,49 +1282,6 @@ pub unsafe fn render(
         );
         c.label("Quit", (146, 444, 40), 13, false, t.text, DT_CENTER);
         c.label("Back", (241, 444, 44), 13, false, t.text, DT_CENTER);
-        return;
-    }
-    if a.page == 1 {
-        if a.history.is_empty() {
-            c.label(
-                "No calculations yet",
-                (16, 218, 288),
-                15,
-                true,
-                t.text,
-                DT_CENTER,
-            );
-            c.label(
-                "Press Enter or = to save a calculation.",
-                (16, 244, 288),
-                13,
-                false,
-                t.muted,
-                DT_CENTER,
-            );
-        } else {
-            c.label(
-                "Select a calculation to use it again.",
-                (21, 77 + (4. * f.page) as i32, 278),
-                13,
-                false,
-                t.muted,
-                0,
-            );
-        }
-        for (i, (s, n)) in a.history.iter().enumerate() {
-            let y = 104 + i as i32 * 60 + f.rise(i).round() as i32;
-            c.label(&pretty(s), (31, y + 15, 258), 12, false, t.muted, DT_RIGHT);
-            let amount = pretty(n);
-            c.label(
-                &amount,
-                (31, y + 35, 258),
-                amount_size(&amount, 256, 17),
-                true,
-                t.text,
-                DT_RIGHT,
-            )
-        }
         return;
     }
     let single = !a.done

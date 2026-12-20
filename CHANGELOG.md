@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.0
+
+- Share up to 500 confirmed calculations across windows and restarts. Windows protects the local history file for the signed-in user.
+- Browse by day and time with the new list and clock icon. Switch between newest and oldest first. Use the mouse wheel or keyboard to move between pages.
+- Copy a past result without leaving History, or select the expression to use it again.
+- Confirm **Clear all** before deleting history. Undo a clear for six seconds.
+
 ## 0.5.0
 
 First public Windows x64 release.

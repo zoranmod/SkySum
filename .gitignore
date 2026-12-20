@@ -6,6 +6,8 @@
 *.pdb
 *.zip
 *.sha256
+history.dat
+history.*.tmp
 Thumbs.db
 .DS_Store
 __pycache__/

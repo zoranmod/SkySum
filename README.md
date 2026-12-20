@@ -34,7 +34,14 @@ Drag a result by its number. Hover to reveal Copy and the red Close button. Use 
 | Use the selected control | Space or Enter |
 | Go back or close the panel | Esc |
 
-Each calculator keeps six distinct confirmed calculations in its clock menu and up to 32 undo steps. Closing the main window hides it. Closing an extra calculator discards its history. Floating results stay until you close them or quit Skysum.
+Open **History** with the list and clock icon. All calculator windows share up to 500 confirmed calculations across restarts. Press **Enter**, **=** or float a result to save it. Repeating the same expression on the same local day updates its time.
+
+- Select **Newest first** or **Oldest first** to change the order. Skysum remembers your choice.
+- Use the wheel, the footer arrows, Page Up, Page Down, Home or End to browse by date.
+- Click a row to bring back the full expression. Use the copy icon beside it to copy just the number and stay in History.
+- **Clear all** asks for confirmation, then removes the history file. **Undo clear** is available for six seconds, until you save a new calculation or quit. It does not clear the current displays, floating results, clipboard or the separate 32-step editing history of each open calculator.
+
+Closing the main window hides it. Floating results stay until you close them or quit Skysum.
 
 ### Numbers
 
@@ -49,7 +56,9 @@ Choose System, Light, Dark or OLED. Move **Transparency** to adjust all calculat
 
 [See the themes](Skysum-Themes.png) · [History and shortcuts](Skysum-Keys.png)
 
-Calculations stay in memory. Skysum accesses the clipboard on explicit copy or paste. When glass is enabled, the app samples the area under a window on opening, after a move or after a display change, keeps a small blurred version in memory and uses live transparency between samples. It never streams or saves desktop captures. The app has no telemetry, network service or automatic updater.
+Skysum stores confirmed expressions and timestamps in **%LOCALAPPDATA%\Skysum\history.dat**, protected with Windows Data Protection for the current user. It recalculates the results when it opens the file. If the existing file cannot be read, Skysum leaves it intact until you explicitly clear it. Use **Clear all** before removing the app if you want to remove the saved history too.
+
+Skysum accesses the clipboard on explicit copy or paste. When glass is enabled, the app samples the area under a window on opening, after a move or after a display change, keeps a small blurred version in memory and uses live transparency between samples. It never streams or saves desktop captures. The app has no telemetry, network service or automatic updater.
 
 Preferences are stored under **HKCU\Software\Skysum**. The optional **Start with Windows** switch creates a per-user Run entry that launches the executable with **--tray**. Turn it off before moving or deleting the executable. To exit completely, right-click ∑ and choose **Quit Skysum**.
 

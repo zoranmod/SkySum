@@ -111,11 +111,19 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     frame("shortcuts", &p, icons, 2, 500.);
     p.page = 1;
     frame("empty", &p, icons, 2, 500.);
-    p.history = vec![
-        ("1240+385.5+96".into(), "1721.5".into()),
-        ("24*68".into(), "1632".into()),
-    ];
+    p.history.example("1240+385.5+96", 0, 16, 42);
+    p.history.example("680*1.17", 0, 14, 18);
+    p.history.example("2880/12", 1, 19, 5);
+    p.history.example("1450-235", 1, 9, 32);
     frame("history", &p, icons, 2, 500.);
+    p.book.copied = Some(1);
+    p.copied = true;
+    frame("history-copy", &p, icons, 2, 500.);
+    p.copied = false;
+    frame("history-light", &p, icons, 1, 500.);
+    p.book.confirm = true;
+    frame("history-confirm", &p, icons, 2, 500.);
+    p.book.confirm = false;
     p.page = 2;
     frame("settings", &p, icons, 2, 500.);
     frame("settings-light", &p, icons, 1, 500.);
