@@ -23,7 +23,7 @@ const LIGHT: Palette = Palette {
     hint: 0x606060,
 };
 pub const KEYS: [&str; 20] = [
-    "AC", "±", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "0", ",", "⌫",
+    "%", "AC", "⌫", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "±", "0", ",",
     "=",
 ];
 const HELP: [(&str, &str); 10] = [
@@ -32,7 +32,7 @@ const HELP: [(&str, &str); 10] = [
     ("Copy calculation", "Ctrl+Shift+C"),
     ("Undo", "Ctrl+Z"),
     ("Redo", "Ctrl+Y"),
-    ("Float result", "Ctrl+P"),
+    ("Float", "Ctrl+P"),
     ("New calculator", "Ctrl+N"),
     ("Scroll calculation", "←   →"),
     ("Clear", "Delete"),
@@ -115,6 +115,13 @@ use motion::Box4;
 pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
     let b = match id {
         _ if pill => [0; 4],
+        links::LINK => [111, 12, 34, 34],
+        links::NAME => [45, 12, 63, 34],
+        92 | 93 => [16, 96 + (id - 92) * 50, 288, 44],
+        94 => [198, 57, 106, 32],
+        95..=98 => [16 + (id - 95) * 74, 235, 66, 54],
+        99 | 100 => [16 + (id - 99) * 148, 352, 140, 48],
+        101 => [50, 413, 220, 36],
         1 => [151, 12, 34, 34],
         8 => [191, 12, 34, 34],
         30 | SHORTCUTS => [231, 12, 34, 34],
@@ -153,12 +160,42 @@ pub fn control_rect(a: &Panel, id: i32) -> Box4 {
 }
 pub fn controls(a: &Panel) -> &'static [i32] {
     if a.pair.is_some() {
+        if a.links.live.is_some() {
+            return &[links::LINK, 31, 9, 3];
+        }
         return &[31, 9, 3];
     }
     match a.page {
+        6 if a.links.picker.output.is_null() => &[92, 93, 94, 95, 96, 97, 98, 99, 100, 3],
+        6 => &[92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 3],
         0 => &[
-            1, 8, 30, 3, 31, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
-            27, 28, 29,
+            links::NAME,
+            links::LINK,
+            1,
+            8,
+            30,
+            3,
+            31,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26,
+            27,
+            28,
+            29,
         ],
         1 => history::controls(a),
         2 => &[
@@ -194,6 +231,9 @@ pub fn hit(a: &Panel, x: i32, y: i32) -> i32 {
             if x >= left + width - 30 {
                 return 3;
             }
+        }
+        if a.links.live.is_some() && x < left + 65 {
+            return links::LINK;
         }
         return 9;
     }
@@ -454,6 +494,7 @@ impl Raster<'_> {
             1.6
         };
         let rotation = match id {
+            links::LINK => 0.16,
             53 => 0.40,
             30 | 52 => 0.085,
             _ => 0.,
@@ -477,6 +518,16 @@ impl Raster<'_> {
             let plus =
                 |x: f32, y: f32, r: f32| line(x - r, y, x + r, y).min(line(x, y - r, x, y + r));
             match id {
+                links::LINK => {
+                    let edge = if u.abs() > 6. {
+                        arc(6. * u.signum(), 0., 4.)
+                    } else if u.abs() >= 2. {
+                        (v.abs() - 4.).abs()
+                    } else {
+                        arc(2. * u.signum(), 4. * v.signum(), 0.)
+                    };
+                    edge.min(line(-4., 0., 4., 0.))
+                }
                 1 => {
                     let (s, c) = (anim * 0.9).sin_cos();
                     line(-9., -7.5, 3., -7.5)
@@ -613,15 +664,15 @@ impl Raster<'_> {
                 } else {
                     arc(0., 1., 7.)
                 }),
-                11 => plus(0., -3.2, 5.6).min(line(-5.6, 6., 5.6, 6.)),
-                12 => line(-6.5, 7.2, 6.5, -7.2)
+                26 => plus(0., -3.2, 5.6).min(line(-5.6, 6., 5.6, 6.)),
+                10 => line(-6.5, 7.2, 6.5, -7.2)
                     .min(arc(-4.8, -4.8, 2.8))
                     .min(arc(4.8, 4.8, 2.8)),
                 13 => line(-7.8, 0., 7.8, 0.).min(arc(0., v.signum() * 5.7, 0.) - 0.5),
                 17 => cross(5.4),
                 21 => line(-7.8, 0., 7.8, 0.),
                 25 => plus(0., 0., 7.6),
-                28 => {
+                12 => {
                     let outline = if u < -3.7 {
                         100.
                     } else {
@@ -680,6 +731,9 @@ pub fn pill_rect(a: &Panel, f: motion::Frame, [x, y, w, h]: [i32; 4]) -> [i32; 4
     let Some((_, n)) = &a.pair else {
         return [x, y, w, h];
     };
+    if a.links.live.is_some() || a.links.frozen {
+        return [x, y, w, h];
+    }
     let v = pretty(n);
     let em: f32 = v
         .chars()
@@ -746,6 +800,124 @@ pub unsafe fn render(
         w: 2 * w as usize,
     };
     px.background(&a.glass, t, light, theme == 3, strength, neutral);
+    if a.page == 6 {
+        let picker = &a.links.picker;
+        let valid = picker.ready && picker.error.is_none();
+        let editing = !picker.output.is_null();
+        for &id in controls(a) {
+            let b = control_rect(a, id);
+            let [x, y, w, h] = b.map(|v| v as i32);
+            let cy = y + h / 2;
+            let hot = a.focus == id || a.hot == id;
+            let selected = id == 95 + picker.link.op as i32 || (id == 99 && valid);
+            let col = if selected { on_accent } else { t.text };
+            px.card(
+                b,
+                9.,
+                if selected {
+                    (accent, 255)
+                } else {
+                    (
+                        t.text,
+                        if hot {
+                            36
+                        } else if matches!(id, 3 | 101) {
+                            0
+                        } else {
+                            16
+                        },
+                    )
+                },
+                (
+                    if hot { lit } else { t.text },
+                    if hot {
+                        170
+                    } else if matches!(id, 3 | 101) {
+                        0
+                    } else {
+                        22
+                    },
+                ),
+                0.,
+                false,
+            );
+            match id {
+                3 => px.icon(33, 288., 29., 1., t.text),
+                92 | 93 => {
+                    let i = (id - 92) as usize;
+                    c.label(&picker.labels[i], (x + 12, cy, 100), 13, true, t.text, 0);
+                    let n = if picker.link.src[i].is_null() {
+                        "Open".into()
+                    } else if picker.values[i].is_empty() {
+                        "Press =".into()
+                    } else {
+                        pretty(&picker.values[i])
+                    };
+                    c.label(&n, (x + 112, cy, 145), 15, false, t.text, DT_RIGHT);
+                    px.icon(history::NEXT, 287., cy as f32, 0.7, t.muted)
+                }
+                94 => c.label("Swap order", (x, cy, w), 12, false, t.muted, DT_CENTER),
+                95..=98 => px.icon(
+                    [25, 21, 17, 13][(id - 95) as usize],
+                    (x + w / 2) as f32,
+                    cy as f32,
+                    1.,
+                    col,
+                ),
+                99 | 100 => {
+                    px.icon(
+                        if id == 99 { 8 } else { 30 },
+                        (x + 23) as f32,
+                        cy as f32,
+                        0.87,
+                        col,
+                    );
+                    c.label(
+                        if id == 99 { "Pill" } else { "Calculator" },
+                        (x + 36, cy, w - 40),
+                        14,
+                        true,
+                        col,
+                        DT_CENTER,
+                    )
+                }
+                101 if editing => c.label(
+                    "Unlink · Keep value",
+                    (x, cy, w),
+                    13,
+                    false,
+                    t.muted,
+                    DT_CENTER,
+                ),
+                _ => {}
+            }
+        }
+        px.icon(links::LINK, 30., 29., 1., lit);
+        c.label("Link results", (50, 29, 200), 16, true, t.text, 0);
+        c.label("Sources", (20, 74, 146), 13, true, t.muted, 0);
+        c.label("Operation", (20, 214, 200), 13, true, t.muted, 0);
+        let status = if picker.link.src.contains(&null_mut()) {
+            "Open a second calculator"
+        } else if !picker.ready {
+            "Confirm both amounts with ="
+        } else if picker.error.is_some() {
+            "Cannot combine these values"
+        } else {
+            "Uses the last confirmed results"
+        };
+        c.label(status, (12, 319, 296), 13, false, t.muted, DT_CENTER);
+        if !editing {
+            c.label(
+                "Choose where to show the result",
+                (10, 431, 300),
+                12,
+                false,
+                t.hint,
+                DT_CENTER,
+            )
+        }
+        return;
+    }
     if a.page == 5 {
         let Some(v) = a.offer else { return };
         px.card(
@@ -918,10 +1090,17 @@ pub unsafe fn render(
                 );
             }
         }
+        let linked = a.links.live.is_some() || a.links.frozen;
+        if let Some(l) = a.links.live {
+            px.icon(links::LINK, 43., 20., 0.87, lit);
+            px.icon([25, 21, 17, 13][l.op], 64., 20., 0.67, t.muted)
+        } else if a.links.frozen {
+            px.icon(56, 48., 20., 0.85, t.muted)
+        }
         c.label(
             &val,
-            (40, 19, 176),
-            amount_size(&val, 174, 18),
+            if linked { (78, 19, 140) } else { (40, 19, 176) },
+            amount_size(&val, if linked { 138 } else { 174 }, 18),
             true,
             if a.focus == 9 { lit } else { t.text },
             DT_CENTER,
@@ -961,7 +1140,11 @@ pub unsafe fn render(
     } else {
         0xff9ba4
     });
-    let result = if a.calculator() { a.result() } else { Ok(0) };
+    let result = if a.calculator() && a.done {
+        a.result()
+    } else {
+        Ok(0)
+    };
     let message = a
         .notice
         .or_else(|| result.err().filter(|e| *e != Problem::Incomplete || a.done));
@@ -984,7 +1167,7 @@ pub unsafe fn render(
             ];
             let special = id == 29;
             let op = i % 4 == 3;
-            let func = i < 3 || i == 18;
+            let func = i < 3 || i == 16;
             let (fill, opacity) = if special {
                 (
                     if neutral {
@@ -1293,6 +1476,20 @@ pub unsafe fn render(
             ink(46),
         );
     } else if a.page == 0 {
+        px.symbol(
+            links::LINK,
+            128.,
+            29.,
+            1.,
+            if a.links.live.is_some() || a.links.highlighted {
+                lit
+            } else if a.links.frozen {
+                error
+            } else {
+                ink(links::LINK)
+            },
+            active(links::LINK),
+        );
         for (id, x) in [(1, 168.), (8, 208.), (30, 248.)] {
             px.symbol(id, x, 29., 1. + 0.052 * active(id), ink(id), active(id))
         }
@@ -1316,7 +1513,7 @@ pub unsafe fn render(
             );
         }
         for &(id, x, y, sz, col) in &labels {
-            if matches!(id, 11..=13 | 17 | 21 | 25 | 28 | 29) {
+            if matches!(id, 10 | 12 | 13 | 17 | 21 | 25 | 26 | 29) {
                 px.icon(id, x, y, sz * if id == 29 { 1.15 } else { 1. }, col)
             }
         }
@@ -1325,6 +1522,8 @@ pub unsafe fn render(
     // expression nor the answer is ever covered while inspecting a control.
     let hint = if a.calculator() && f.hint > 0. && message.is_none() {
         match a.hot {
+            links::LINK if a.links.frozen => Some(("Unlinked", "Ctrl+L")),
+            links::LINK => Some(("Link", "Ctrl+L")),
             30 => Some(("New", "Ctrl+N")),
             31 => Some(("Copy", "Ctrl+C")),
             8 => Some(("Float result", "Ctrl+P")),
@@ -1337,12 +1536,14 @@ pub unsafe fn render(
     };
     let backdrop = rgb(px.buf[58 * px.w + 108]);
     DrawIconEx(dc, 36, 34, mark, 48, 48, 0, null_mut(), DI_NORMAL);
-    if let Some((name, key)) = hint {
+    if let Some(name) = &a.links.rename {
+        c.label(&format!("{name}|"), (46, 29, 64), 13, true, lit, 0)
+    } else if let Some((name, key)) = hint {
         let alpha = (f.hint * 256.) as u32;
         let lift = ((1. - f.hint) * 3.).round() as i32;
         c.label(
             name,
-            (48, if key.is_empty() { 29 } else { 21 } + lift, 98),
+            (48, if key.is_empty() { 29 } else { 21 } + lift, 61),
             13,
             true,
             mix(backdrop, t.text, alpha),
@@ -1350,7 +1551,7 @@ pub unsafe fn render(
         );
         c.label(
             key,
-            (48, 37 + lift, 98),
+            (48, 37 + lift, 61),
             12,
             false,
             mix(backdrop, t.muted, alpha),
@@ -1361,9 +1562,10 @@ pub unsafe fn render(
             match a.page {
                 2 => "Settings",
                 4 => "Shortcuts",
+                0 if !a.links.title.is_empty() => a.links.title.as_str(),
                 _ => "Skysum",
             },
-            (48, 29, 85),
+            (48, 29, if a.page == 0 { 62 } else { 120 }),
             15,
             true,
             t.text,
@@ -1377,7 +1579,7 @@ pub unsafe fn render(
             c.label(key, (180, y, 114), 13, true, t.muted, DT_RIGHT);
         }
         c.label(
-            "Settings   Ctrl+,     ·     Drag corners to resize",
+            "Ctrl+L Link   ·   F2 Rename   ·   Ctrl+, Settings",
             (16, 436, 288),
             13,
             false,
@@ -1556,8 +1758,8 @@ pub unsafe fn render(
             DT_RIGHT,
         );
     } else {
-        let val = if single && !a.expr.is_empty() {
-            pretty(&a.expr)
+        let val = if !a.done {
+            pretty(a.entry())
         } else if let Ok(n) = result {
             pretty(&number(n))
         } else {
@@ -1588,9 +1790,9 @@ pub unsafe fn render(
         }
     }
     for (id, x, y, sz, col) in labels {
-        if !matches!(id, 11..=13 | 17 | 21 | 25 | 28 | 29) {
+        if !matches!(id, 10 | 12 | 13 | 17 | 21 | 25 | 26 | 29) {
             let key = KEYS[(id - 10) as usize];
-            let size = if id == 10 { 18. } else { 24. };
+            let size = if id == 11 { 18. } else { 24. };
             c.label(
                 key,
                 (x as i32 - 31, y.round() as i32 - 1, 62),

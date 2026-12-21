@@ -69,6 +69,7 @@ unsafe fn frame(name: &str, p: &Panel, icons: [HICON; 3], theme: usize, time: f6
 pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     let mut p = Panel {
         expr: "1240+385.5+96".into(),
+        done: true,
 
         glass: glass::Glass::sample(W, H),
         ..Default::default()
@@ -85,6 +86,29 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
         glass: glass::Glass::sample(PW, PH),
         ..Default::default()
     };
+    let mut example = Panel {
+        page: 6,
+        glass: glass::Glass::sample(W, H),
+        ..Default::default()
+    };
+    example.links.picker = links::Picker {
+        link: links::Link {
+            src: [std::ptr::dangling_mut(), std::ptr::dangling_mut()],
+            op: 0,
+        },
+        labels: ["Materials".into(), "Labour".into()],
+        values: ["840".into(), "375.5".into()],
+        ready: true,
+        ..Default::default()
+    };
+    frame("link", &example, icons, 2, 500.);
+    example.page = 0;
+    example.expr = "840+375.5".into();
+    example.links.title = "Costs".into();
+    frame("entry", &example, icons, 2, 500.);
+    pill.links.live = Some(links::Link::default());
+    frame("shared", &pill, icons, 2, 500.);
+    pill.links.live = None;
     frame("one", &pill, icons, 2, 500.);
     pill.pair = Some(("24*68".into(), "1632".into()));
     frame("two", &pill, icons, 2, 500.);
@@ -136,7 +160,7 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     p.motion.hover(52, ui::bounds(52, 3, false), 0.);
     frame("menu", &p, icons, 2, 500.);
     p.motion = Default::default();
-    p.offer = update::Version::parse("0.8.0");
+    p.offer = update::Version::parse("0.9.0");
     frame("menu-update", &p, icons, 2, 500.);
     p.page = 5;
     p.notes = vec![
@@ -176,7 +200,7 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     for i in 0..360 {
         let t = i as f64 * 1000. / 60.;
         let id = match i {
-            20 => 2,
+            20 => links::LINK,
             38 => 1,
             54 => 14,
             64 => 15,

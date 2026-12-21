@@ -9,6 +9,7 @@ mod film;
 mod glass;
 mod history;
 mod instance;
+mod links;
 mod motion;
 mod paste;
 mod resample;
@@ -33,7 +34,7 @@ const W: i32 = 320;
 const H: i32 = 470;
 const PW: i32 = 256;
 const PH: i32 = 40;
-const BUTTON_CHARS: &str = "cn%/789*456-123+0.b=";
+const BUTTON_CHARS: &str = "%cb/789*456-123+n0.=";
 const SHORTCUTS: i32 = 55;
 const SLIDER: i32 = 47;
 const TRAY: u32 = WM_APP + 1;
@@ -123,6 +124,7 @@ struct App {
 }
 #[derive(Default)]
 struct Panel {
+    links: links::Data,
     offer: Option<update::Version>,
     notes: Vec<String>,
     resize: Option<Resize>,
@@ -169,6 +171,7 @@ impl Panel {
             (Some((e, _)), true) => e.clone(),
             (Some((_, n)), false) => n.clone(),
             (None, true) if !self.expr.is_empty() => self.expr.clone(),
+            (None, false) if !self.done => self.entry().trim_end_matches('%').to_owned(),
             _ => number(self.result()?),
         };
         Ok(text.replace('.', ","))
@@ -308,7 +311,7 @@ unsafe fn window(name: &str, mut p: Panel) -> HWND {
     }
     let h = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED,
-        wide("SkysumPanel").as_ptr(),
+        wide(class_name()).as_ptr(),
         wide(name).as_ptr(),
         WS_POPUP,
         0,
@@ -339,6 +342,8 @@ unsafe fn refresh(h: HWND) {
     InvalidateRect(h, null_mut(), 0);
 }
 unsafe fn finish(h: HWND) {
+    links::highlight(h, false);
+    links::closed(h);
     update::cancel_prompt(h);
     Scratch::discard(h);
     KillTimer(h, COPIED);
@@ -835,6 +840,7 @@ unsafe fn pop(h: HWND) {
     let Some(pair) = panel(h, |p| p.save()).flatten() else {
         return;
     };
+    links::commit(h);
     history::changed();
     let ph = window(
         "Result",
@@ -848,11 +854,16 @@ unsafe fn pop(h: HWND) {
     }
 }
 unsafe fn page(h: HWND, n: i32) {
+    links::highlight(h, false);
     if n != 2 {
         update::cancel_prompt(h);
     }
     KillTimer(h, TIP);
     panel(h, |p| {
+        p.links.rename = None;
+        if n != 6 {
+            p.links.picker = Default::default()
+        }
         if n == 1 {
             p.book = history::View::default();
         }
@@ -911,6 +922,27 @@ unsafe fn action(h: HWND, id: i32) {
     let Some((view, pair)) = panel(h, |p| (p.page, p.pair.clone())) else {
         return;
     };
+    if view == 6 {
+        links::handle(h, id);
+        return;
+    }
+    if id == links::LINK {
+        links::highlight(h, false);
+        links::open(h, None);
+        return;
+    }
+    if id != links::NAME && panel(h, |p| p.links.rename.is_some()) == Some(true) {
+        panel(h, |p| links::rename(p, 13));
+    }
+    if id == links::NAME {
+        panel(h, |p| {
+            p.focus = 0;
+            p.motion.hint = None;
+            p.links.rename = Some(p.links.title.clone())
+        });
+        refresh(h);
+        return;
+    }
     if view == 1 {
         history::handle(h, id);
         return;
@@ -943,6 +975,7 @@ unsafe fn action(h: HWND, id: i32) {
                 page(last, 0);
             }
             panel(last, |p| {
+                links::edit(p);
                 p.insert(&n);
                 if p.motion.closing {
                     p.motion.appear = None;
@@ -993,6 +1026,7 @@ unsafe fn action(h: HWND, id: i32) {
                 p.input(BUTTON_CHARS.as_bytes()[(id - 10) as usize] as char)
             });
             if id == 29 {
+                links::commit(h);
                 history::changed()
             }
         }
@@ -1262,6 +1296,21 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         LAUNCH if h == main => launch(h),
         WM_CLOSE => hide(h),
         WM_LBUTTONUP | WM_CAPTURECHANGED => {
+            if let Some(pt) = panel(h, |p| p.links.drag.take()).flatten() {
+                if msg == WM_LBUTTONUP {
+                    let pos = POINT {
+                        x: l as i16 as i32,
+                        y: (l >> 16) as i16 as i32,
+                    };
+                    ReleaseCapture();
+                    if (pt.x - pos.x).abs().max((pt.y - pos.y).abs()) < 5 {
+                        action(h, 31)
+                    } else {
+                        links::drop_result(h, pos)
+                    }
+                }
+                return 0;
+            }
             if panel(h, |p| p.resize.take()).flatten().is_some() {
                 if GetCapture() == h {
                     ReleaseCapture();
@@ -1299,6 +1348,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             GetClientRect(h, &mut rc);
             let m = panel(h, |p| p.margin).unwrap_or(0);
             let pos = (l as i16 as i32, (l >> 16) as i16 as i32);
+            if msg == WM_MOUSEMOVE && panel(h, |p| p.links.drag.is_some()) == Some(true) {
+                SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
+                return 0;
+            }
             if resizing(h, msg, pos, rc, m) {
                 return 0;
             }
@@ -1348,6 +1401,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     p.hot != id || (p.pair.is_some() && !p.motion.expanded)
                 }) == Some(true)
                 {
+                    links::highlight(h, id == links::LINK);
                     panel(h, |p| {
                         p.hot = id;
                         if p.pair.is_some() {
@@ -1358,7 +1412,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                         p.motion.hover(id, ui::control_rect(p, id), now())
                     });
                     KillTimer(h, TIP);
-                    if matches!(id, 30 | 31 | 1 | 8) && panel(h, |p| p.calculator()) == Some(true) {
+                    if matches!(id, 30 | 31 | 1 | 8 | links::LINK)
+                        && panel(h, |p| p.calculator()) == Some(true)
+                    {
                         SetTimer(h, TIP, 430, None);
                     }
                     refresh(h);
@@ -1380,6 +1436,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                         IDC_ARROW
                     },
                 ));
+            } else if id == 31
+                && pos.0 > m + rc.right * 52 / W
+                && panel(h, |p| {
+                    p.calculator() && p.done && p.links.live.is_none() && p.result().is_ok()
+                }) == Some(true)
+            {
+                panel(h, |p| p.links.drag = Some(POINT { x: pos.0, y: pos.1 }));
+                SetCapture(h);
             } else if id == 9 {
                 panel(h, |p| p.drag_start = Some(pos));
                 SetCapture(h);
@@ -1408,6 +1472,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             }
         }
         0x2a3 => {
+            links::highlight(h, false);
             KillTimer(h, TIP);
             panel(h, |p| {
                 p.hot = -1;
@@ -1436,6 +1501,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         }
         WM_KILLFOCUS => {
             panel(h, |p| {
+                p.links.rename = None;
                 if p.pair.is_some() {
                     p.focus = 0;
                     if p.hot < 0 {
@@ -1444,6 +1510,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 }
             });
             refresh(h);
+        }
+        WM_KEYDOWN if panel(h, |p| p.links.rename.is_some()) == Some(true) => {
+            if w == 27 {
+                panel(h, |p| p.links.rename = None);
+                refresh(h)
+            }
+            return 0;
         }
         WM_PASTE => paste_into(h),
         WM_KEYDOWN
@@ -1457,7 +1530,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_KEYDOWN
             if w == 112
                 && panel(h, |p| {
-                    p.pair.is_none() && !matches!(p.page, 3 | 5) && !(p.page == 1 && p.book.confirm)
+                    p.pair.is_none()
+                        && !matches!(p.page, 3 | 5 | 6)
+                        && !(p.page == 1 && p.book.confirm)
                 }) == Some(true) =>
         {
             if l & (1 << 30) == 0 {
@@ -1509,6 +1584,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             89 | 90 if GetKeyState(17) < 0 => {
                 let redo = w == 89 || GetKeyState(16) < 0;
                 panel(h, |p| p.undo(redo));
+                links::commit(h);
                 refresh(h)
             }
             37 | 39 | 36 | 35 => {
@@ -1516,7 +1592,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 refresh(h)
             }
             80 if GetKeyState(17) < 0 && l & (1 << 30) == 0 => action(h, 8),
-            46 => action(h, 10),
+            46 => action(h, 11),
+            113 => action(h, links::NAME),
+            76 if GetKeyState(17) < 0 => action(h, links::LINK),
             _ => {}
         },
         WM_MOUSEWHEEL if panel(h, |p| p.calculator()) == Some(true) => {
@@ -1525,6 +1603,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             refresh(h)
         }
         WM_CHAR => {
+            if panel(h, |p| p.links.rename.is_some()) == Some(true) {
+                panel(h, |p| links::rename(p, w));
+                refresh(h);
+                return 0;
+            }
             let Some((focus, calc)) = panel(h, |p| (p.focus, p.page == 0 && p.pair.is_none()))
             else {
                 return 0;
@@ -1532,7 +1615,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
             if GetKeyState(17) < 0 && GetKeyState(18) >= 0 {
                 return 0;
             }
-            if matches!(w, 13 | 32) && focus > 0 {
+            if matches!(w, 13 | 32) && focus > 0 && !(calc && w == 13 && (10..=29).contains(&focus))
+            {
                 action(h, focus);
                 if calc && (10..=29).contains(&focus) {
                     panel(h, |p| p.focus = focus);
@@ -1553,8 +1637,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 99 | 67 => 'c',
                 _ => return 0,
             };
-            panel(h, |p| p.input(k));
+            panel(h, |p| {
+                p.focus = 0;
+                p.input(k)
+            });
             if k == '=' {
+                links::commit(h);
                 history::changed()
             }
             refresh(h)
@@ -1563,6 +1651,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         _ => return DefWindowProcW(h, msg, w, l),
     }
     0
+}
+fn class_name() -> &'static str {
+    if std::env::args().nth(1).as_deref() == Some("--smoke") {
+        "SkysumSmokePanel"
+    } else {
+        "SkysumPanel"
+    }
 }
 fn main() {
     unsafe {
@@ -1575,7 +1670,7 @@ fn main() {
         } else {
             instance::Startup::acquire()
         };
-        let class = wide("SkysumPanel");
+        let class = wide(class_name());
         let old = FindWindowW(class.as_ptr(), wide("Skysum").as_ptr());
         if !old.is_null() && !preview {
             if arg.is_empty() {
@@ -1667,11 +1762,15 @@ fn main() {
             assert_eq!(panel(second, |p| p.page), Some(4));
             SendMessageW(second, WM_KEYDOWN, 27, 0);
             assert_eq!(panel(second, |p| p.page), Some(0));
-            update::offer(second, update::Version::parse("0.8.0").unwrap());
+            update::offer(second, update::Version::parse("0.9.0").unwrap());
             assert_eq!(panel(second, |p| p.page), Some(5));
             action(second, update::DAILY);
             action(second, 3);
             assert_eq!(panel(second, |p| p.page), Some(2));
+            action(second, 3);
+            links::open(second, Some(h));
+            action(second, 99);
+            assert_eq!(panel(second, |p| p.page), Some(6));
             action(second, 3);
             // Exercise the shared archive in memory only, including the
             // confirmation and recovery paths, without touching user data.
@@ -1697,6 +1796,66 @@ fn main() {
                 state(|a| a.panels.values().filter(|p| p.pair.is_some()).count()),
                 2
             );
+            action(second, links::NAME);
+            for k in "KM\r".chars() {
+                SendMessageW(second, WM_CHAR, k as usize, 0);
+            }
+            assert_eq!(
+                panel(second, |p| p.links.title.clone()).as_deref(),
+                Some("KM")
+            );
+            action(second, 11);
+            SendMessageW(second, WM_CHAR, 55, 0);
+            action(second, 29);
+            action(second, links::LINK);
+            assert_eq!(panel(second, |p| p.links.picker.ready), Some(true));
+            action(second, 94);
+            action(second, 94);
+            action(second, 99);
+            let dest = state(|a| {
+                *a.panels
+                    .iter()
+                    .find(|(_, p)| p.links.live.is_some())
+                    .unwrap()
+                    .0
+            });
+            let total = || panel(dest, |p| p.pair.clone().unwrap().1).unwrap();
+            assert_eq!(total(), "1639");
+            SendMessageW(second, WM_CHAR, 56, 0);
+            assert_eq!(total(), "1639");
+            action(second, 29);
+            assert_eq!(total(), "1640");
+            action(dest, links::LINK);
+            action(second, 97);
+            action(second, 100);
+            let third = state(|a| {
+                *a.panels
+                    .iter()
+                    .find(|(_, p)| p.links.live.is_some() && p.pair.is_none())
+                    .unwrap()
+                    .0
+            });
+            assert_eq!(
+                panel(third, |p| number(p.result().unwrap())).unwrap(),
+                "13056"
+            );
+            links::highlight(third, true);
+            assert_eq!(panel(h, |p| p.links.highlighted), Some(true));
+            links::highlight(third, false);
+            action(third, links::LINK);
+            action(third, 101);
+            assert_eq!(panel(third, |p| p.links.live.is_none()), Some(true));
+            action(second, links::LINK);
+            action(second, 100);
+            let third = state(|a| {
+                *a.panels
+                    .iter()
+                    .find(|(_, p)| p.links.live.is_some() && p.pair.is_none())
+                    .unwrap()
+                    .0
+            });
+            finish(second);
+            assert_eq!(panel(third, |p| p.links.frozen), Some(true));
         }
         if state(|a| a.testing) {
             SetTimer(h, 97, 4400, None);
@@ -1901,8 +2060,8 @@ fn resizing_keeps_opposite_corner_and_aspect() {
 #[test]
 fn toolbar_and_update_targets() {
     let mut p = Panel::default();
-    assert_eq!(ui::hit(&p, 128, 29), 0);
-    for page in [0, 2, 3, 5, 3] {
+    assert_eq!(ui::hit(&p, 128, 29), links::LINK);
+    for page in [0, 2, 6, 3, 5, 3] {
         p.page = page;
         if page == 5 {
             p.offer = update::Version::parse("1.0.0")
@@ -1913,4 +2072,27 @@ fn toolbar_and_update_targets() {
             assert_eq!(ui::hit(&p, x + w / 2, y + h / 2), id)
         }
     }
+}
+
+#[test]
+fn entry_before_equals() {
+    let mut p = Panel::default();
+    for (keys, display) in [
+        ("12+", "12"),
+        ("34", "34"),
+        ("*5", "5"),
+        ("c15/0", "0"),
+        ("c5*-3", "-3"),
+        ("c2+0.50", "0.50"),
+    ] {
+        for k in keys.chars() {
+            p.key(k)
+        }
+        assert!(!p.done);
+        assert_eq!(p.entry(), display)
+    }
+    p.key('=');
+    assert!(p.done);
+    assert_eq!(p.value(), "2.5");
+    assert_eq!(BUTTON_CHARS, "%cb/789*456-123+n0.=");
 }

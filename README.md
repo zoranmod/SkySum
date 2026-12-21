@@ -1,5 +1,7 @@
 # Skysum
 
+[![Downloads](https://img.shields.io/github/downloads/zoranmod/SkySum/total?label=downloads)](https://github.com/zoranmod/SkySum/releases)
+
 A small Windows tray calculator written in Rust. Type a calculation, float the answer on your desktop, and start another one. Click a floating number to bring it back into a calculation.
 
 [Download for Windows x64](https://github.com/zoranmod/SkySum/releases/latest/download/Skysum-windows-x64.zip) · [Releases and checksums](https://github.com/zoranmod/SkySum/releases) · [Watch the earlier demo](Skysum-motion.mp4)
@@ -13,9 +15,20 @@ A small Windows tray calculator written in Rust. Type a calculation, float the a
 3. Type **840 + 375,5** and press **Ctrl+P**. A small floating result appears. Try **24 × 68**, then press **Ctrl+P** again.
 4. To add the two results, click the first number, press **+**, click the second number and press **Enter**. The result is **2.847,5**.
 
-Drag a result by its number. Hover to reveal Copy and the red Close button. Use **Ctrl+N**, Shift-click ∑ or run the executable again for another calculator. A hidden main window reopens first. Drag a calculator by its title.
+Drag a result by its number. Hover to reveal Copy and the red Close button. Use **Ctrl+N**, Shift-click ∑ or run the executable again for another calculator. A hidden main window reopens first. Drag a calculator by the ∑ icon or the empty space in its title bar.
 
 Drag any corner to resize a calculator proportionally from 80% to 180%, within the available screen area. Skysum remembers the last size for new windows and your next launch. The tray menu and floating results keep their own sizes.
+
+## Link results
+
+While typing, you see the full expression and the current entry. Press **Enter** or **=** to see the total. Floating a result with **Ctrl+P** also confirms it.
+
+1. Use **Ctrl+N** to open a second calculator. Confirm a calculation in each. Click a title or press **F2**, type a short name and press **Enter**.
+2. Click the chain icon or press **Ctrl+L**. You can also drag a confirmed amount onto another calculator. Click a source row to cycle through open calculators.
+3. Choose **+**, **−**, **×** or **÷** and select **Pill** or **Calculator**. Use **Swap order** for subtraction or division.
+4. Confirm a new amount in either source to refresh the linked result. Use the chain icon on the result to change the operation, switch views or unlink it.
+
+Links use the last confirmed amounts. Closing a source or encountering an invalid combination freezes the last valid result. Typing a new calculation in a linked output detaches it. Names and links last for the session. Labels do not convert currencies.
 
 ## Updates
 
@@ -83,4 +96,4 @@ $env:RUSTFLAGS = "-C target-feature=+crt-static"
 cargo build --release --locked
 ```
 
-The release build links the C runtime statically. The executable is **target\release\Skysum.exe**. With other instances closed, **--smoke** tests the tray, two calculators and two floating results, then exits. The optional **film** feature adds **--stills** and **--film** for synthetic rendering tests. Run those in an empty folder. To regenerate the icon resources, run **python design/make_icons.py** with Pillow installed.
+The release build links the C runtime statically. The executable is **target\release\Skysum.exe**. **--smoke** uses a separate window class to test the tray, linking, history and floating results, then exits. The optional **film** feature adds **--stills** and **--film** for synthetic rendering tests. Run those in an empty folder. To regenerate the icon resources, run **python design/make_icons.py** with Pillow installed.

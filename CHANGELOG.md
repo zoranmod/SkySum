@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0
+
+- Link two confirmed results in a pill
+- Switch to a third calculator
+- See the total on Enter or =
+- Use the rearranged Windows keypad
+- Name windows with F2, drag confirmed amounts between windows and swap the order of a linked calculation.
+- Keep the last valid amount when a source closes or a linked expression becomes invalid.
+
 ## 0.7.0
 
 - Drag any corner to resize Skysum

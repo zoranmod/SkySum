@@ -617,6 +617,7 @@ pub unsafe fn handle(h: HWND, id: i32) {
             } else {
                 drop(log);
                 panel(h, |p| p.recall(at));
+                links::commit(h);
                 page(h, 0);
             }
         }

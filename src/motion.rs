@@ -235,7 +235,10 @@ impl Motion {
                 .any(|(i, v)| *v > 0. && self.held != Some(i))
                 || u != self.expanded as u8 as f32
                 || dt < 120.
-                || (matches!(self.target, 1 | 2 | 8 | 30 | 46 | 52 | SHORTCUTS) && dt < 255.)
+                || (matches!(
+                    self.target,
+                    1 | 2 | 8 | 30 | 46 | 52 | SHORTCUTS | crate::links::LINK
+                ) && dt < 255.)
                 || hint < 1.
                 || check < 1.
                 || turn < 1.

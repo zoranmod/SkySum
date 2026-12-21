@@ -118,6 +118,25 @@ impl Panel {
             _ => 0,
         };
     }
+    pub fn entry(&self) -> &str {
+        let s = self.expr.trim_end_matches(['+', '-', '*', '/', '(', ')']);
+        let mut start = s.len();
+        for (i, c) in s.char_indices().rev() {
+            if c.is_ascii_digit() || matches!(c, '.' | '%') {
+                start = i
+            } else {
+                if c == '-' && (i == 0 || s[..i].ends_with(['+', '-', '/', '*', '('])) {
+                    start = i
+                }
+                break;
+            }
+        }
+        if start == s.len() {
+            "0"
+        } else {
+            &s[start..]
+        }
+    }
     pub fn input(&mut self, k: char) {
         if let Some(i) = BUTTON_CHARS.find(k) {
             self.motion.tap(10 + i as i32, now())
@@ -180,6 +199,7 @@ impl Panel {
     pub fn recall(&mut self, i: usize) {
         if let Some(expr) = self.history.expression(i) {
             let prev = self.snapshot();
+            links::edit(self);
             self.expr = expr;
             self.done = true;
             self.changed(prev);
@@ -224,6 +244,7 @@ impl Panel {
             return;
         }
         let prev = self.snapshot();
+        links::edit(self);
         self.expr = line;
         self.done = false;
         self.changed(prev);
@@ -239,6 +260,9 @@ impl Panel {
         }
     }
     pub fn key(&mut self, k: char) {
+        if k != '=' {
+            links::edit(self)
+        }
         if k == '=' {
             self.save();
             return;
