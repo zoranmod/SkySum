@@ -23,12 +23,18 @@ Drag any corner to resize a calculator proportionally from 80% to 180%, within t
 
 While typing, you see the full expression and the current entry. Press **Enter** or **=** to see the total. Floating a result with **Ctrl+P** also confirms it.
 
-1. Use **Ctrl+N** to open a second calculator. Confirm a calculation in each. Click a title or press **F2**, type a short name and press **Enter**.
-2. Click the chain icon or press **Ctrl+L**. You can also drag a confirmed amount onto another calculator. Click a source row to cycle through open calculators.
-3. Choose **+**, **−**, **×** or **÷** and select **Pill** or **Calculator**. Use **Swap order** for subtraction or division.
-4. Confirm a new amount in either source to refresh the linked result. Use the chain icon on the result to change the operation, switch views or unlink it.
+1. Open additional calculators with **Ctrl+N**. Press **F2** to name each window. Confirm amounts with **Enter** or **=**.
+2. Press **Ctrl+L** or click the chain icon. Select source rows or choose **All** for all open calculators with confirmed amounts. Page through longer lists with the arrows or mouse wheel.
+3. Click the sign beside each amount to add or subtract it. With two sources you can also multiply, divide or swap the order.
+4. Select **Pill** or **Calculator**. Confirm a change in any source to refresh the total.
 
-Links use the last confirmed amounts. Closing a source or encountering an invalid combination freezes the last valid result. Typing a new calculation in a linked output detaches it. Names and links last for the session. Labels do not convert currencies.
+![Choosing four sources for a linked result](Skysum-Links.png)
+
+Hover over a linked pill to reveal its connections. Click a sign on a curve to switch between addition and subtraction. The curves let clicks pass through. When space is tight, use the chain icon to edit every sign. The lines disappear after you move away. Windows reduced motion disables the travelling pulse.
+
+To extend a sum, drag another confirmed amount onto the pill, or hover over the pill and click **+**. The new calculator joins on its first confirmation. For a separate group, start from a source calculator and choose another set of amounts.
+
+Closing a source or encountering an invalid combination freezes the last valid result. Editing the output calculator detaches it. A group uses independent calculators as sources. Names and links last for the session and do not convert currencies.
 
 ## Updates
 

@@ -117,9 +117,13 @@ pub fn bounds(id: i32, page: i32, pill: bool) -> Box4 {
         _ if pill => [0; 4],
         links::LINK => [111, 12, 34, 34],
         links::NAME => [45, 12, 63, 34],
-        92 | 93 => [16, 96 + (id - 92) * 50, 288, 44],
-        94 => [198, 57, 106, 32],
-        95..=98 => [16 + (id - 95) * 74, 235, 66, 54],
+        92 | 93 => [115 + (id - 92) * 31, 54, 29, 30],
+        102 => [242, 54, 62, 30],
+        103 => [184, 54, 52, 30],
+        110..=113 => [16, 92 + (id - 110) * 43, 39, 38],
+        114..=117 => [60, 92 + (id - 114) * 43, 244, 38],
+        94 => [16, 272, 64, 38],
+        95..=98 => [86 + (id - 95) * 55, 272, 51, 38],
         99 | 100 => [16 + (id - 99) * 148, 352, 140, 48],
         101 => [50, 413, 220, 36],
         1 => [151, 12, 34, 34],
@@ -158,16 +162,18 @@ pub fn control_rect(a: &Panel, id: i32) -> Box4 {
         }
     }
 }
-pub fn controls(a: &Panel) -> &'static [i32] {
+pub fn controls(a: &Panel) -> &[i32] {
     if a.pair.is_some() {
+        if a.links.live.as_ref().is_some_and(|l| l.op == 0) {
+            return &[links::LINK, 31, 9, 104, 3];
+        }
         if a.links.live.is_some() {
             return &[links::LINK, 31, 9, 3];
         }
         return &[31, 9, 3];
     }
     match a.page {
-        6 if a.links.picker.output.is_null() => &[92, 93, 94, 95, 96, 97, 98, 99, 100, 3],
-        6 => &[92, 93, 94, 95, 96, 97, 98, 99, 100, 101, 3],
+        6 => &a.links.picker.keys,
         0 => &[
             links::NAME,
             links::LINK,
@@ -232,7 +238,13 @@ pub fn hit(a: &Panel, x: i32, y: i32) -> i32 {
                 return 3;
             }
         }
-        if a.links.live.is_some() && x < left + 65 {
+        if f.unfold > 0.9
+            && x >= left + width - 57
+            && a.links.live.as_ref().is_some_and(|l| l.op == 0)
+        {
+            return 104;
+        }
+        if a.links.live.is_some() && x < left + 76 {
             return links::LINK;
         }
         return 9;
@@ -801,87 +813,194 @@ pub unsafe fn render(
     };
     px.background(&a.glass, t, light, theme == 3, strength, neutral);
     if a.page == 6 {
-        let picker = &a.links.picker;
-        let valid = picker.ready && picker.error.is_none();
-        let editing = !picker.output.is_null();
+        let pick = &a.links.picker;
+        let link = &pick.link;
+        let count = link.src.len();
+        let valid = pick.ready && pick.error.is_none();
+        let blue = if neutral {
+            t.text
+        } else {
+            rgb(if light { 0x174d8a } else { 0x9ac4ff })
+        };
+        let soft = if neutral {
+            t.surface
+        } else {
+            rgb(if light { 0xdbeafb } else { 0x202f46 })
+        };
+        px.icon(links::LINK, 30., 29., 1., blue);
+        c.label("Link results", (49, 29, 190), 16, true, t.text, 0);
+        c.label(
+            &format!("{} selected", count),
+            (19, 69, 99),
+            13,
+            true,
+            t.muted,
+            0,
+        );
         for &id in controls(a) {
             let b = control_rect(a, id);
             let [x, y, w, h] = b.map(|v| v as i32);
             let cy = y + h / 2;
             let hot = a.focus == id || a.hot == id;
-            let selected = id == 95 + picker.link.op as i32 || (id == 99 && valid);
-            let col = if selected { on_accent } else { t.text };
+            if (110..=117).contains(&id) {
+                let row = pick.offset + ((id - 110) % 4) as usize;
+                let Some(r) = pick.rows.get(row) else {
+                    continue;
+                };
+                let pos = link.src.iter().position(|&k| k == r.id);
+                let included = pos.is_some();
+                let fg = if included { t.text } else { t.muted };
+                let neg = pos.is_some_and(|i| link.negative[i]);
+                px.card(
+                    b,
+                    9.,
+                    if included && id < 114 {
+                        (soft, 255)
+                    } else {
+                        (
+                            t.text,
+                            if hot {
+                                36
+                            } else if included {
+                                18
+                            } else {
+                                8
+                            },
+                        )
+                    },
+                    (
+                        if hot || included && id < 114 {
+                            blue
+                        } else {
+                            t.text
+                        },
+                        if hot { 180 } else { 38 },
+                    ),
+                    0.,
+                    false,
+                );
+                if id < 114 {
+                    if let Some(i) = pos {
+                        if link.op >= 2 && i == 0 {
+                            c.label("1", (x, cy, w), 14, true, blue, DT_CENTER)
+                        } else {
+                            px.icon(
+                                if link.op >= 2 {
+                                    if link.op == 2 {
+                                        17
+                                    } else {
+                                        13
+                                    }
+                                } else if neg {
+                                    21
+                                } else {
+                                    25
+                                },
+                                (x + w / 2) as f32,
+                                cy as f32,
+                                0.85,
+                                blue,
+                            )
+                        }
+                    } else {
+                        px.icon(links::LINK, (x + w / 2) as f32, cy as f32, 0.76, t.muted)
+                    }
+                } else {
+                    c.label(&r.name, (x + 10, cy, 88), 13, true, fg, 0);
+                    let v = if r.amount.is_empty() {
+                        "Press =".into()
+                    } else {
+                        pretty(&r.amount)
+                    };
+                    c.label(&v, (x + 100, cy, 109), 13, false, fg, DT_RIGHT);
+                    if included {
+                        px.icon(32, 283., cy as f32, 0.64, blue)
+                    } else {
+                        px.icon(25, 283., cy as f32, 0.58, t.muted)
+                    }
+                }
+                continue;
+            }
+            let selected = (id == 99 && valid)
+                || (id == 97 && link.op == 2)
+                || (id == 98 && link.op == 3)
+                || (id == 95 && link.op == 0 && link.negative == [false, false])
+                || (id == 96 && link.op == 0 && link.negative == [false, true]);
+            let disabled = matches!(id, 99 | 100) && !valid
+                || id == 92 && pick.offset == 0
+                || id == 93 && pick.offset + 4 >= pick.rows.len();
+            let col = if disabled {
+                t.hint
+            } else if selected {
+                blue
+            } else {
+                t.text
+            };
             px.card(
                 b,
                 9.,
                 if selected {
-                    (accent, 255)
+                    (soft, 255)
                 } else {
                     (
                         t.text,
                         if hot {
                             36
-                        } else if matches!(id, 3 | 101) {
+                        } else if matches!(id, 3 | 101 | 92 | 93) {
                             0
                         } else {
-                            16
+                            14
                         },
                     )
                 },
                 (
-                    if hot { lit } else { t.text },
+                    if selected || hot { blue } else { t.text },
                     if hot {
                         170
-                    } else if matches!(id, 3 | 101) {
-                        0
+                    } else if selected {
+                        85
                     } else {
-                        22
+                        12
                     },
                 ),
                 0.,
                 false,
             );
             match id {
-                3 => px.icon(33, 288., 29., 1., t.text),
-                92 | 93 => {
-                    let i = (id - 92) as usize;
-                    c.label(&picker.labels[i], (x + 12, cy, 100), 13, true, t.text, 0);
-                    let n = if picker.link.src[i].is_null() {
-                        "Open".into()
-                    } else if picker.values[i].is_empty() {
-                        "Press =".into()
-                    } else {
-                        pretty(&picker.values[i])
-                    };
-                    c.label(&n, (x + 112, cy, 145), 15, false, t.text, DT_RIGHT);
-                    px.icon(history::NEXT, 287., cy as f32, 0.7, t.muted)
-                }
-                94 => c.label("Swap order", (x, cy, w), 12, false, t.muted, DT_CENTER),
+                3 => px.icon(33, 288., 29., 1., col),
+                92 | 93 => px.icon(
+                    if id == 92 { 33 } else { history::NEXT },
+                    (x + w / 2) as f32,
+                    cy as f32,
+                    0.75,
+                    col,
+                ),
+                94 => c.label("Swap", (x, cy, w), 12, false, col, DT_CENTER),
                 95..=98 => px.icon(
                     [25, 21, 17, 13][(id - 95) as usize],
                     (x + w / 2) as f32,
                     cy as f32,
-                    1.,
+                    0.85,
                     col,
                 ),
                 99 | 100 => {
                     px.icon(
                         if id == 99 { 8 } else { 30 },
-                        (x + 23) as f32,
+                        (x + 22) as f32,
                         cy as f32,
-                        0.87,
+                        0.84,
                         col,
                     );
                     c.label(
                         if id == 99 { "Pill" } else { "Calculator" },
-                        (x + 36, cy, w - 40),
+                        (x + 35, cy, w - 42),
                         14,
                         true,
                         col,
                         DT_CENTER,
                     )
                 }
-                101 if editing => c.label(
+                101 => c.label(
                     "Unlink · Keep value",
                     (x, cy, w),
                     13,
@@ -889,30 +1008,41 @@ pub unsafe fn render(
                     t.muted,
                     DT_CENTER,
                 ),
+                102 => c.label("+ New", (x, cy, w), 12, true, col, DT_CENTER),
+                103 => c.label("All", (x, cy, w), 12, true, col, DT_CENTER),
                 _ => {}
             }
         }
-        px.icon(links::LINK, 30., 29., 1., lit);
-        c.label("Link results", (50, 29, 200), 16, true, t.text, 0);
-        c.label("Sources", (20, 74, 146), 13, true, t.muted, 0);
-        c.label("Operation", (20, 214, 200), 13, true, t.muted, 0);
-        let status = if picker.link.src.contains(&null_mut()) {
-            "Open a second calculator"
-        } else if !picker.ready {
-            "Confirm both amounts with ="
-        } else if picker.error.is_some() {
-            "Cannot combine these values"
+        if count != 2 {
+            let label = if count < 2 {
+                "Choose at least two calculators"
+            } else {
+                "Click + or − to change a sign"
+            };
+            c.label(label, (12, 291, 296), 13, false, t.muted, DT_CENTER)
+        }
+        let msg = if count < 2 {
+            "Confirm an amount in each window"
+        } else if !pick.ready {
+            "Confirm selected amounts with ="
+        } else if pick.error.is_some() {
+            "Check the amounts and operation"
         } else {
-            "Uses the last confirmed results"
+            "Uses the last confirmed amounts"
         };
-        c.label(status, (12, 319, 296), 13, false, t.muted, DT_CENTER);
-        if !editing {
+        c.label(msg, (10, 329, 300), 12, false, t.muted, DT_CENTER);
+        if pick.output.is_null() {
             c.label(
-                "Choose where to show the result",
-                (10, 431, 300),
+                &format!(
+                    "{}–{} of {} calculators",
+                    pick.offset + 1,
+                    (pick.offset + 4).min(pick.rows.len()),
+                    pick.rows.len()
+                ),
+                (12, 431, 296),
                 12,
                 false,
-                t.hint,
+                t.muted,
                 DT_CENTER,
             )
         }
@@ -1091,16 +1221,68 @@ pub unsafe fn render(
             }
         }
         let linked = a.links.live.is_some() || a.links.frozen;
-        if let Some(l) = a.links.live {
+        let add =
+            a.links.live.as_ref().is_some_and(|l| l.op == 0) && (fade > 0.1 || a.focus == 104);
+        if add {
+            px.icon(
+                25,
+                213.,
+                20.,
+                0.75 + 0.12 * if a.hot == 104 { 1. } else { 0. },
+                if a.hot == 104 || a.focus == 104 {
+                    lit
+                } else {
+                    t.muted
+                },
+            )
+        }
+        if let Some(l) = &a.links.live {
             px.icon(links::LINK, 43., 20., 0.87, lit);
-            px.icon([25, 21, 17, 13][l.op], 64., 20., 0.67, t.muted)
+            if l.src.len() > 2 || l.negative.first() == Some(&true) {
+                c.label(
+                    &l.src.len().to_string(),
+                    (52, 19, 25),
+                    12,
+                    true,
+                    t.muted,
+                    DT_CENTER,
+                )
+            } else {
+                px.icon(
+                    if l.op == 0 && l.negative.last() == Some(&true) {
+                        21
+                    } else {
+                        [25, 21, 17, 13][l.op]
+                    },
+                    64.,
+                    20.,
+                    0.67,
+                    t.muted,
+                )
+            }
         } else if a.links.frozen {
             px.icon(56, 48., 20., 0.85, t.muted)
         }
         c.label(
             &val,
-            if linked { (78, 19, 140) } else { (40, 19, 176) },
-            amount_size(&val, if linked { 138 } else { 174 }, 18),
+            if add {
+                (75, 19, 123)
+            } else if linked {
+                (78, 19, 140)
+            } else {
+                (40, 19, 176)
+            },
+            amount_size(
+                &val,
+                if add {
+                    121
+                } else if linked {
+                    138
+                } else {
+                    174
+                },
+                18,
+            ),
             true,
             if a.focus == 9 { lit } else { t.text },
             DT_CENTER,
@@ -1173,7 +1355,7 @@ pub unsafe fn render(
                     if neutral {
                         accent
                     } else {
-                        rgb(if light { 0x095edb } else { 0x1469ee })
+                        rgb(if light { 0xdbeafa } else { 0x202f46 })
                     },
                     256,
                 )
@@ -1203,9 +1385,13 @@ pub unsafe fn render(
                 r,
                 (fill, opacity),
                 (
-                    t.text,
+                    if special && !neutral {
+                        rgb(if light { 0x4775ab } else { 0x8bb9fa })
+                    } else {
+                        t.text
+                    },
                     if special {
-                        60
+                        100
                     } else if light {
                         10
                     } else {
@@ -1215,7 +1401,9 @@ pub unsafe fn render(
                 0.,
                 true,
             );
-            let q = if special {
+            let q = if special && !neutral {
+                rgb(if light { 0x184f90 } else { 0x9bc6ff })
+            } else if special {
                 on_accent
             } else if id == f.target && f.glow > 0. {
                 mix(t.text, ink(id), (f.glow * 256.) as u32)
@@ -1481,7 +1669,7 @@ pub unsafe fn render(
             128.,
             29.,
             1.,
-            if a.links.live.is_some() || a.links.highlighted {
+            if a.links.live.is_some() || a.links.highlighted || !a.links.join.is_null() {
                 lit
             } else if a.links.frozen {
                 error
@@ -1562,6 +1750,7 @@ pub unsafe fn render(
             match a.page {
                 2 => "Settings",
                 4 => "Shortcuts",
+                0 if !a.links.join.is_null() && a.links.title.is_empty() => "Join on =",
                 0 if !a.links.title.is_empty() => a.links.title.as_str(),
                 _ => "Skysum",
             },

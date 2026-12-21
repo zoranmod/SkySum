@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.0
+
+- Combine multiple results in one pill
+- Click a link sign to switch + or −
+- Add windows directly from the pill
+- Enjoy a softer blue equals key
+- Drag a confirmed amount onto a sum or choose all confirmed sources at once.
+- Keep the last confirmed values while editing and hide connections when idle.
+
 ## 0.8.0
 
 - Link two confirmed results in a pill

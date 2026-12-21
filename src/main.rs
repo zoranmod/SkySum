@@ -15,6 +15,7 @@ mod paste;
 mod resample;
 mod ui;
 mod update;
+mod wires;
 use calc::*;
 use damage::{Rows, Scratch};
 use motion::now;
@@ -715,7 +716,19 @@ fn exact_gap_is_free() {
     }
 }
 unsafe fn adjacent(src: HWND, h: HWND, pill: bool) {
-    let b = edge::body(src);
+    let mut b = edge::body(src);
+    let group = panel(h, |p| p.links.live.clone())
+        .flatten()
+        .filter(|_| pill);
+    if let Some(l) = &group {
+        for &s in &l.src {
+            let t = edge::body(s);
+            b.left = b.left.min(t.left);
+            b.top = b.top.min(t.top);
+            b.right = b.right.max(t.right);
+            b.bottom = b.bottom.max(t.bottom);
+        }
+    }
     panel(h, |p| {
         p.origin = Some(POINT {
             x: (b.left + b.right) / 2,
@@ -733,6 +746,26 @@ unsafe fn adjacent(src: HWND, h: HWND, pill: bool) {
     };
     let g = 10 * d / 96;
     let occupied = occupied_except(h);
+    if group.is_some() {
+        let cx = (b.left + b.right - w) / 2;
+        for cy in [
+            b.top - ht - 12 * g,
+            b.bottom + 12 * g,
+            b.top - ht - 6 * g,
+            b.bottom + 6 * g,
+        ] {
+            let (x, y) = constrain(cx, cy, w, ht, r, g);
+            if y == cy
+                && occupied
+                    .iter()
+                    .all(|o| overlap_area(x, y, w, ht, g, o) == 0)
+            {
+                place(h, x, y, r, d);
+                return;
+            }
+        }
+        b = edge::body(src);
+    }
     let (x, y) = slot(b, r, w, ht, g, pill, &occupied);
     place(h, x, y, r, d)
 }
@@ -924,6 +957,10 @@ unsafe fn action(h: HWND, id: i32) {
     };
     if view == 6 {
         links::handle(h, id);
+        return;
+    }
+    if id == 104 && pair.is_some() {
+        links::add(h);
         return;
     }
     if id == links::LINK {
@@ -1176,6 +1213,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
     let (main, menu) = state(|a| (a.main, a.menu));
     match msg {
         WM_PAINT => paint(h),
+        WM_TIMER if w == wires::TIMER && h == main => wires::tick(),
+        wires::CLICK if h == main => wires::clicked(w as HWND),
         WM_ERASEBKGND => return 1,
         WM_TIMER if w == ANIMATE => tick(h),
         WM_TIMER if w == update::WAKE && h == main => update::wake(),
@@ -1401,7 +1440,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                     p.hot != id || (p.pair.is_some() && !p.motion.expanded)
                 }) == Some(true)
                 {
-                    links::highlight(h, id == links::LINK);
+                    links::highlight(
+                        h,
+                        id == links::LINK || panel(h, |p| p.pair.is_some()).unwrap_or(false),
+                    );
                     panel(h, |p| {
                         p.hot = id;
                         if p.pair.is_some() {
@@ -1556,6 +1598,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
         WM_KEYDOWN if (33..=40).contains(&w) && panel(h, |p| p.page) == Some(1) => {
             history::navigate(h, w)
         }
+        WM_MOUSEWHEEL if panel(h, |p| p.page) == Some(6) => {
+            action(h, if (w >> 16) as i16 > 0 { 92 } else { 93 })
+        }
         WM_MOUSEWHEEL if panel(h, |p| p.page) == Some(1) => history::wheel(h, (w >> 16) as i16),
         WM_KEYDOWN if w == 78 && GetKeyState(17) < 0 && l & (1 << 30) == 0 => {
             extra(state(|a| a.last));
@@ -1568,6 +1613,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESU
                 }
                 let controls = ui::controls(p);
                 let n = controls.len();
+                if n == 0 {
+                    return;
+                }
                 let i = controls.iter().position(|&x| x == p.focus);
                 p.focus = controls[i.map_or(if prev { n - 1 } else { 0 }, |v| {
                     if prev {
@@ -1762,7 +1810,7 @@ fn main() {
             assert_eq!(panel(second, |p| p.page), Some(4));
             SendMessageW(second, WM_KEYDOWN, 27, 0);
             assert_eq!(panel(second, |p| p.page), Some(0));
-            update::offer(second, update::Version::parse("0.9.0").unwrap());
+            update::offer(second, update::Version::parse("1.1.0").unwrap());
             assert_eq!(panel(second, |p| p.page), Some(5));
             action(second, update::DAILY);
             action(second, 3);
@@ -1825,6 +1873,34 @@ fn main() {
             assert_eq!(total(), "1639");
             action(second, 29);
             assert_eq!(total(), "1640");
+            let other = extra(second);
+            SendMessageW(other, WM_CHAR, 53, 0);
+            action(other, 29);
+            action(dest, links::LINK);
+            action(second, 103);
+            action(second, 99);
+            assert_eq!(total(), "1645");
+            wires::smoke_button(dest, other);
+            assert_eq!(total(), "1635");
+            links::flip(dest, h);
+            assert_eq!(total(), "-1629");
+            links::flip(dest, h);
+            action(dest, links::LINK);
+            action(second, 116);
+            action(second, 99);
+            assert_eq!(total(), "1640");
+            finish(other);
+            action(dest, 104);
+            let joined = state(|a| a.last);
+            SendMessageW(joined, WM_CHAR, 54, 0);
+            assert_eq!(total(), "1640");
+            action(joined, 29);
+            assert_eq!(total(), "1646");
+            action(dest, links::LINK);
+            action(second, 116);
+            action(second, 99);
+            assert_eq!(total(), "1640");
+            finish(joined);
             action(dest, links::LINK);
             action(second, 97);
             action(second, 100);

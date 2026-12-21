@@ -91,24 +91,38 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
         glass: glass::Glass::sample(W, H),
         ..Default::default()
     };
+    let mut group = links::Link::new((1..=4).map(|i| i as HWND).collect());
+    group.negative[3] = true;
     example.links.picker = links::Picker {
-        link: links::Link {
-            src: [std::ptr::dangling_mut(), std::ptr::dangling_mut()],
-            op: 0,
-        },
-        labels: ["Materials".into(), "Labour".into()],
-        values: ["840".into(), "375.5".into()],
+        link: group.clone(),
+        rows: [
+            ("Materials", "840"),
+            ("Labour", "375.5"),
+            ("Delivery", "96"),
+            ("Deposit", "200"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (k, v))| links::Row {
+            id: (i + 1) as HWND,
+            name: k.into(),
+            amount: v.into(),
+        })
+        .collect(),
         ready: true,
         ..Default::default()
     };
+    example.links.picker.buttons();
     frame("link", &example, icons, 2, 500.);
     example.page = 0;
     example.expr = "840+375.5".into();
     example.links.title = "Costs".into();
     frame("entry", &example, icons, 2, 500.);
-    pill.links.live = Some(links::Link::default());
+    pill.links.live = Some(group);
+    pill.pair = Some(("840+375.5+96-200".into(), "1111.5".into()));
     frame("shared", &pill, icons, 2, 500.);
     pill.links.live = None;
+    pill.pair = Some(("840+375.5".into(), "1215.5".into()));
     frame("one", &pill, icons, 2, 500.);
     pill.pair = Some(("24*68".into(), "1632".into()));
     frame("two", &pill, icons, 2, 500.);
@@ -160,7 +174,7 @@ pub unsafe fn draw(icons: [HICON; 3], stills: bool) {
     p.motion.hover(52, ui::bounds(52, 3, false), 0.);
     frame("menu", &p, icons, 2, 500.);
     p.motion = Default::default();
-    p.offer = update::Version::parse("0.9.0");
+    p.offer = update::Version::parse("1.1.0");
     frame("menu-update", &p, icons, 2, 500.);
     p.page = 5;
     p.notes = vec![
